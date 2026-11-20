@@ -69,10 +69,10 @@ export function Home() {
   });
   const create = (
     <>
-      <ButtonLink to="/library" variant="outline">
+      <ButtonLink to="/library" variant="default">
         {t("Browse the library")}
       </ButtonLink>
-      <ButtonLink to="/add" variant="outline" icon="upload">
+      <ButtonLink to="/add" variant="default" icon="upload">
         {t("Add from Drive")}
       </ButtonLink>
       <ButtonLink to="/e/MediaAsset/new" variant="primary" icon="plus">

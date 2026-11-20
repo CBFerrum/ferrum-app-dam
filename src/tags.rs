@@ -151,7 +151,7 @@ pub(crate) async fn tidy(k: &Kernel, ctx: &Ctx, tx: &mut Tx) -> Result<()> {
         "select a.id, a.tags from e_media_asset a where a.tenant_id = $1 and coalesce(a.tags, '') <> '' \
          and not exists (select 1 from {rows_table} r where r.tenant_id = a.tenant_id and r.parent_id = a.id) order by a.id limit 50 for update of a"
     );
-    let legacy: Vec<(Uuid, Option<String>)> = sqlx::query_as(&sql).bind(ctx.tenant).fetch_all(&mut **tx).await?;
+    let legacy: Vec<(Uuid, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.clone())).bind(ctx.tenant).fetch_all(&mut **tx).await?;
     for (asset, text) in legacy {
         let text = text.unwrap_or_default();
         let list: Vec<String> = if text.contains(',') { words(Some(&text)) } else { text.split_whitespace().map(str::to_string).collect() };
@@ -336,10 +336,10 @@ impl DocHook for TagHook {
         }
         let table = child_table(hc.ctx, "MediaAsset", "tag_list")?;
         let sql = format!("select distinct parent_id from {table} where tenant_id = $1 and tag = $2 limit 5000");
-        let assets: Vec<Uuid> = sqlx::query_scalar(&sql).bind(hc.ctx.tenant).bind(me).fetch_all(&mut **hc.tx).await?;
+        let assets: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.clone())).bind(hc.ctx.tenant).bind(me).fetch_all(&mut **hc.tx).await?;
         let sql = format!("select tag from {table} where tenant_id = $1 and parent_id = $2");
         for a in assets {
-            let tags: Vec<Uuid> = sqlx::query_scalar(&sql).bind(hc.ctx.tenant).bind(a).fetch_all(&mut **hc.tx).await?;
+            let tags: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.clone())).bind(hc.ctx.tenant).bind(a).fetch_all(&mut **hc.tx).await?;
             let text = text_of(hc.tx, hc.ctx.tenant, &tags).await?;
             hc.kernel.set_values_tx(&ferrum_domain::util::elevated(hc.ctx), hc.tx, "MediaAsset", a, obj(json!({"tags": text}))).await?;
         }

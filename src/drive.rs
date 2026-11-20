@@ -98,7 +98,7 @@ impl EventSink for FileChanges {
         if ev.topic == "drive.file_changed" {
             let p = &ev.payload;
             let (Some(file), Some(version)) = (uuid(&p["file"]), p["version_no"].as_i64()) else {
-                tracing::warn!("a file_changed event without its file or version was dropped");
+                // Retrying cannot mend it: dropped.
                 return Ok(());
             };
             let assets: Vec<Uuid> =

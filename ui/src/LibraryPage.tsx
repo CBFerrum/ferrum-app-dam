@@ -130,7 +130,7 @@ export function Library() {
         title={t("Library")}
         actions={
           <>
-            <ButtonLink to="/add" variant="outline">{t("Add from Drive")}</ButtonLink>
+            <ButtonLink to="/add" variant="default">{t("Add from Drive")}</ButtonLink>
             <ButtonLink to="/e/MediaAsset/new" variant="primary">{t("New asset")}</ButtonLink>
           </>
         }
@@ -209,7 +209,7 @@ export function Library() {
             ) : (
               <EmptyState title={t("No assets yet")}>
                 <ButtonLink to="/e/MediaAsset/new" variant="primary">{t("New asset")}</ButtonLink>
-                <ButtonLink to="/add" variant="outline">{t("Add from Drive")}</ButtonLink>
+                <ButtonLink to="/add" variant="default">{t("Add from Drive")}</ButtonLink>
               </EmptyState>
             )
           )}
