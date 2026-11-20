@@ -33,6 +33,8 @@ mountApp({
   route: "dam",
   catalogs: { ar: () => import("./locales/ar.json"), hi: () => import("./locales/hi.json") },
   routes: [
+    // What people outside the workspace open, without signing in: one link to a set of assets.
+    { path: "/s/:tenant/:token", errorElement: <RouteError />, lazy: () => import("./Shared").then((m) => ({ Component: m.SharedPage })) },
     {
       path: "/",
       element: (

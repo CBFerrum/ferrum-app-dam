@@ -119,6 +119,33 @@ async fn open(k: &Kernel, tenant: Uuid, link: &str) -> Result<Uuid, Error> {
     Ok(file.expect("answered with the stored file"))
 }
 
+/// A set link's routes as anyone calls them: `path` is what follows `/set/{token}`.
+async fn set_get(k: &Kernel, tenant: Uuid, link: &str, path: &str, query: &str) -> Result<ferrum_kernel::SiteResponse, Error> {
+    let token = link.rsplit('/').next().unwrap_or_default();
+    let site = k.hooks.site("dam").cloned().expect("the shared links' route");
+    let mut q = serde_json::Map::new();
+    if !query.is_empty() {
+        q.insert("offset".into(), json!(query));
+    }
+    let req = SiteRequest {
+        tenant,
+        user: None,
+        method: "GET".into(),
+        path: format!("/set/{token}{path}"),
+        query: q,
+        headers: Default::default(),
+        body: vec![],
+        client_ip: "203.0.113.21".into(),
+    };
+    site.handle(k, req).await
+}
+
+async fn set_titles(k: &Kernel, tenant: Uuid, link: &str) -> Vec<String> {
+    let r = set_get(k, tenant, link, "", "").await.expect("listed");
+    let v: Value = serde_json::from_slice(&r.body).unwrap();
+    v["assets"].as_array().unwrap().iter().map(|a| a["title"].as_str().unwrap().to_string()).collect()
+}
+
 /// A shared link opened by anyone, its answer whole: for a picture it marks, no stored file but the
 /// marked picture itself.
 async fn open_whole(k: &Kernel, tenant: Uuid, link: &str) -> Result<ferrum_kernel::SiteResponse, Error> {
@@ -857,6 +884,68 @@ async fn scenario() {
     assert_eq!(t.get("MediaAsset", lonely).await["reminded_for"].as_str(), Some((today + Duration::days(5)).to_string().as_str()), "marked all the same");
     // Erasure reaches the contact: the manifest declares it.
     assert!(include_str!("../packages/dam/package.yaml").contains("match: rights_contact"), "personal data declared");
+
+    // ───────────── a collection or a selection shared by one link ─────────────
+    let shelf = uid(&t.insert(&brand, "AssetCollection", json!({"collection_name": "Shelf"})).await["id"]);
+    let inner = uid(&t.insert(&brand, "AssetCollection", json!({"collection_name": "Shelf inside", "parent": shelf.to_string()})).await["id"]);
+    let mut shelved = Vec::new();
+    for (title, fill, coll, license) in [("Shelf A", 71, shelf, "Owned"), ("Shelf B", 72, shelf, "Owned"), ("Shelf C", 73, inner, "Owned"), ("Shelf Editorial", 74, shelf, "Editorial Only"), ("Shelf Draft", 75, shelf, "Owned")] {
+        let f = upload(Box::leak(format!("{title}.png").into_boxed_str()), png(fill)).await;
+        let a = uid(&t.insert(&maker, "MediaAsset", asset(title, f, license, json!({"collection": coll.to_string()}))).await["id"]);
+        if title != "Shelf Draft" {
+            t.act(&maker, a, "submit_asset", Value::Null).await.unwrap();
+            t.act(&brand, a, "approve_asset", Value::Null).await.unwrap();
+        }
+        shelved.push(a);
+    }
+    refused(
+        t.k.run_action(&maker, "AssetCollection", shelf, "share_collection", json!({"recipient": "X", "channel": "Web", "expires_on": today.to_string()})).await,
+        "forbidden",
+        "a Brand Manager",
+    );
+    let shelf_args = |channel: &str, below: bool, downloads: i64| json!({"recipient": "Print shop", "channel": channel, "expires_on": (today + Duration::days(3)).to_string(), "max_downloads": downloads, "with_below": below});
+    let made = t.k.run_action(&brand, "AssetCollection", shelf, "share_collection", shelf_args("Advertising", false, 3)).await.expect("shared");
+    let shelf_link = made["link"].as_str().unwrap().to_string();
+    assert!(shelf_link.contains("/dam/set/"), "{made}");
+    let titles = set_titles(&k, tenant, &shelf_link).await;
+    assert_eq!(titles, ["Shelf A", "Shelf B"], "approved, in its days, not editorial for advertising; not what is inside without with_below");
+    let below = t.k.run_action(&brand, "AssetCollection", shelf, "share_collection", shelf_args("Web", true, 5)).await.unwrap()["link"].as_str().unwrap().to_string();
+    assert_eq!(set_titles(&k, tenant, &below).await, ["Shelf A", "Shelf B", "Shelf C", "Shelf Editorial"], "with what is below, editorial for the web");
+    // A download is counted and recorded once; an asset outside the set is not found.
+    let a_id = shelved[0].to_string();
+    let c_id = shelved[2].to_string();
+    set_get(&k, tenant, &shelf_link, &format!("/{a_id}"), "").await.expect("downloaded");
+    set_get(&k, tenant, &shelf_link, &format!("/{a_id}"), "").await.expect("downloaded again");
+    let sh = t.k.list(&brand, "AssetShare", &ListQuery { filters: ferrum_kernel::query::parse_filters(&json!({"collection": shelf.to_string(), "max_downloads": 3})).unwrap(), ..Default::default() }).await.unwrap().rows;
+    assert_eq!(sh[0]["downloads"], 2);
+    let used = t.k.list(&brand, "AssetUsage", &ListQuery { filters: ferrum_kernel::query::parse_filters(&json!({"asset": a_id})).unwrap(), ..Default::default() }).await.unwrap().rows;
+    assert_eq!(used.iter().filter(|u| !u["share"].is_null()).count(), 1, "one use for the link, however many downloads");
+    assert!(matches!(set_get(&k, tenant, &shelf_link, &format!("/{c_id}"), "").await, Err(Error::NotFound(_))), "another collection's asset");
+    set_get(&k, tenant, &shelf_link, &format!("/{}", shelved[1]), "").await.expect("third download");
+    assert!(matches!(set_get(&k, tenant, &shelf_link, &format!("/{a_id}"), "").await, Err(Error::NotFound(_))), "it stops at its downloads");
+    // Sent back, it leaves the link at once.
+    t.act(&brand, shelved[0], "archive_asset", Value::Null).await.unwrap();
+    assert!(!set_titles(&k, tenant, &below).await.contains(&"Shelf A".to_string()));
+    // A selection is fixed when shared.
+    let one = t.act(&brand, shelved[1], "share_asset", json!({"recipient": "Agency", "channel": "Web", "expires_on": (today + Duration::days(3)).to_string(), "with": [shelved[2].to_string()]})).await.expect("a selection");
+    let selection = one["link"].as_str().unwrap().to_string();
+    assert_eq!(set_titles(&k, tenant, &selection).await, ["Shelf B", "Shelf C"]);
+    refused(
+        t.act(&brand, shelved[1], "share_asset", json!({"recipient": "Agency", "channel": "Web", "expires_on": (today + Duration::days(3)).to_string(), "with": [shelved[4].to_string()]})).await,
+        "invalid",
+        "is not approved",
+    );
+    let many: Vec<String> = (0..201).map(|_| Uuid::now_v7().to_string()).collect();
+    refused(
+        t.act(&brand, shelved[1], "share_asset", json!({"recipient": "Agency", "channel": "Web", "expires_on": (today + Duration::days(3)).to_string(), "with": many})).await,
+        "invalid",
+        "200 assets at most",
+    );
+    // Stopped, all of it gives nothing.
+    let stopped = t.k.list(&brand, "AssetShare", &ListQuery { filters: ferrum_kernel::query::parse_filters(&json!({"recipient": "Agency"})).unwrap(), ..Default::default() }).await.unwrap().rows;
+    t.k.run_action(&brand, "AssetShare", uid(&stopped[0]["id"]), "revoke_share", Value::Null).await.expect("stopped");
+    assert!(matches!(set_get(&k, tenant, &selection, "", "").await, Err(Error::NotFound(_))));
+    assert!(matches!(set_get(&k, tenant, &selection, &format!("/{}", shelved[1]), "").await, Err(Error::NotFound(_))));
 
     // ───────────── the upkeep's day is the workspace's ─────────────
     // No clock is set: the workspace moves to a zone whose day is not UTC's now (Pago Pago before 10:00 UTC, Kiritimati

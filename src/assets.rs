@@ -15,7 +15,7 @@ use ferrum_kernel::{Ctx, Doc, DocHook, Error, HookCtx, Kernel, Result, Tx};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-fn decides(ctx: &Ctx) -> bool {
+pub(crate) fn decides(ctx: &Ctx) -> bool {
     ctx.is_admin || ctx.roles.iter().any(|r| r == "Brand Manager")
 }
 

@@ -168,7 +168,7 @@ pub(crate) fn pdf_first_page(bytes: &[u8]) -> std::result::Result<Vec<u8>, Strin
 }
 
 /// A stored file's id from its address (`/files/{id}`).
-fn stored(url: Option<&str>) -> Option<Uuid> {
+pub(crate) fn stored(url: Option<&str>) -> Option<Uuid> {
     url?.strip_prefix("/files/")?.parse().ok()
 }
 

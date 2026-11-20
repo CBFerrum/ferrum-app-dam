@@ -14,5 +14,15 @@
   "Waiting for review": "بانتظار المراجعة",
   "last day {usage_expires_on}": "آخر يوم {usage_expires_on}",
   "{n} rights ending soon": "{n} حقوق تنتهي قريبًا",
-  "{n} waiting for review": "{n} بانتظار المراجعة"
+  "{n} waiting for review": "{n} بانتظار المراجعة",
+  "Download": "تنزيل",
+  "Download {title}": "تنزيل {title}",
+  "Shared assets": "الأصول المشتركة",
+  "Shared for {name}": "مشترك مع {name}",
+  "Works until {day}; {n} downloads left": "يعمل حتى {day}؛ بقي {n} تنزيلات",
+  "Load more": "تحميل المزيد",
+  "Nothing in this link can be used right now.": "لا شيء في هذا الرابط يمكن استخدامه الآن.",
+  "This link does not work.": "هذا الرابط لا يعمل.",
+  "Too many requests: try again in a minute.": "طلبات كثيرة: حاول بعد دقيقة.",
+  "Loading": "جارٍ التحميل"
 }

@@ -18,6 +18,8 @@ uninstall: ask
 ui:
   dist: ui/dist
 contributes:
+  shell.public:
+    - {id: share, path: dam/s, title: Shared assets}
   shell.app:
     - id: dam
       route: dam

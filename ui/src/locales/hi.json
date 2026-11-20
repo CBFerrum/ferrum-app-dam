@@ -14,5 +14,15 @@
   "Waiting for review": "समीक्षा की प्रतीक्षा में",
   "last day {usage_expires_on}": "अंतिम दिन {usage_expires_on}",
   "{n} rights ending soon": "{n} अधिकार जल्द समाप्त",
-  "{n} waiting for review": "{n} समीक्षा की प्रतीक्षा में"
+  "{n} waiting for review": "{n} समीक्षा की प्रतीक्षा में",
+  "Download": "डाउनलोड",
+  "Download {title}": "{title} डाउनलोड करें",
+  "Shared assets": "साझा किए गए एसेट",
+  "Shared for {name}": "{name} के लिए साझा",
+  "Works until {day}; {n} downloads left": "{day} तक चलता है; {n} डाउनलोड शेष",
+  "Load more": "और लोड करें",
+  "Nothing in this link can be used right now.": "इस लिंक में अभी कुछ भी उपयोग के लिए नहीं है।",
+  "This link does not work.": "यह लिंक काम नहीं करता।",
+  "Too many requests: try again in a minute.": "बहुत अधिक अनुरोध: एक मिनट बाद फिर कोशिश करें।",
+  "Loading": "लोड हो रहा है"
 }

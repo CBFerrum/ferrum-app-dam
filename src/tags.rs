@@ -12,7 +12,7 @@ use uuid::Uuid;
 const DEEPEST: i64 = 8;
 const TEXT: usize = 2000;
 
-fn child_table(ctx: &Ctx, entity: &str, field: &str) -> Result<String> {
+pub(crate) fn child_table(ctx: &Ctx, entity: &str, field: &str) -> Result<String> {
     ctx.schema
         .entity(entity)
         .and_then(|e| e.children.get(field))
@@ -265,6 +265,16 @@ impl DocHook for CollectionHook {
                 .await?;
         }
         Ok(())
+    }
+
+    async fn action(&self, hc: &mut HookCtx<'_>, name: &str, doc: &Doc, params: &Value) -> Result<Option<Value>> {
+        if name != "share_collection" {
+            return Ok(None);
+        }
+        if !crate::assets::decides(hc.ctx) {
+            return Err(Error::Forbidden("a Brand Manager shares a collection outside".into()));
+        }
+        Ok(Some(crate::sharing::share_collection(hc, doc, params).await?))
     }
 
     async fn before_delete(&self, hc: &mut HookCtx<'_>, doc: &Doc) -> Result<()> {
