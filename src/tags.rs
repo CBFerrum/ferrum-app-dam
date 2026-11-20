@@ -54,7 +54,7 @@ async fn text_of(tx: &mut Tx, tenant: Uuid, tags: &[Uuid]) -> Result<String> {
 /// An asset's collection path and tag text, kept as it is saved; a second row of one tag is dropped.
 pub(crate) async fn keep(hc: &mut HookCtx<'_>, doc: &mut Doc) -> Result<()> {
     let path: Option<String> = match id(doc, "collection") {
-        Some(c) => sqlx::query_scalar("select path from e_asset_collection where tenant_id = $1 and id = $2")
+        Some(c) => sqlx::query_scalar::<_, Option<String>>("select path from e_asset_collection where tenant_id = $1 and id = $2")
             .bind(hc.ctx.tenant)
             .bind(c)
             .fetch_optional(&mut **hc.tx)
