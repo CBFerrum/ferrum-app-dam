@@ -949,6 +949,33 @@ async fn scenario() {
     t.k.run_action(&brand, "AssetShare", uid(&stopped[0]["id"]), "revoke_share", Value::Null).await.expect("stopped");
     assert!(matches!(set_get(&k, tenant, &selection, "", "").await, Err(Error::NotFound(_))));
     assert!(matches!(set_get(&k, tenant, &selection, &format!("/{}", shelved[1]), "").await, Err(Error::NotFound(_))));
+    // Two downloads at once never pass the limit: both wait on the link's row, held here, and exactly one is counted.
+    let last_one = t.k.run_action(&brand, "AssetCollection", shelf, "share_collection", shelf_args("Web", true, 1)).await.unwrap()["link"].as_str().unwrap().to_string();
+    let hash = {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(last_one.rsplit('/').next().unwrap().as_bytes()))
+    };
+    let mut hold = k.db.tenant_tx(tenant).await.unwrap();
+    sqlx::query("select id from e_asset_share where tenant_id = $1 and token_hash = $2 for update").bind(tenant).bind(&hash).fetch_one(&mut *hold).await.unwrap();
+    let racers: Vec<_> = (0..2)
+        .map(|_| {
+            let (k, link, target) = (k.clone(), last_one.clone(), shelved[1]);
+            tokio::spawn(async move { set_get(&k, tenant, &link, &format!("/{target}"), "").await.is_ok() })
+        })
+        .collect();
+    loop {
+        let waiting: i64 = sqlx::query_scalar("select count(*) from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()").fetch_one(&mut *hold).await.unwrap();
+        if waiting >= 2 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    hold.commit().await.unwrap();
+    let mut won = 0;
+    for r in racers {
+        won += usize::from(r.await.unwrap());
+    }
+    assert_eq!(won, 1, "one download left: exactly one succeeds");
 
     // ───────────── many assets from Drive files at once ─────────────
     let bulk = uid(&t.insert(&brand, "AssetCollection", json!({"collection_name": "Bulk"})).await["id"]);
