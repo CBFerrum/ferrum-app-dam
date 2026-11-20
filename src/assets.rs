@@ -73,18 +73,22 @@ impl DocHook for AssetHook {
             && !b(doc, "allow_duplicate")
             && let Some(sha) = s(doc, "sha256")
         {
-            let twin: Option<(Uuid, String, String)> = sqlx::query_as(
-                "select id, title, status from e_media_asset where tenant_id = $1 and sha256 = $2 and id is distinct from $3 and status <> 'Archived' order by created_at, id limit 1",
+            // Only a twin the caller may read refuses (and is named): a refusal must not tell of an asset they cannot see.
+            let twins: Vec<(Uuid, String, String)> = sqlx::query_as(
+                "select id, title, status from e_media_asset where tenant_id = $1 and sha256 = $2 and id is distinct from $3 and status <> 'Archived' order by created_at, id limit 5",
             )
             .bind(hc.ctx.tenant)
             .bind(sha)
             .bind(id(doc, "id"))
-            .fetch_optional(&mut **hc.tx)
+            .fetch_all(&mut **hc.tx)
             .await?;
-            if let Some((other, title, status)) = twin {
-                let seen = hc.kernel.get_tx(hc.ctx, hc.tx, "MediaAsset", other, false).await.is_ok();
-                let who = if seen { format!(" as “{title}” ({status})") } else { String::new() };
-                return Err(Error::field("drive_file", format!("the same file is already in the library{who}; tick Allow Duplicate to add it again")));
+            for (other, title, status) in twins {
+                if hc.kernel.get_tx(hc.ctx, hc.tx, "MediaAsset", other, false).await.is_ok() {
+                    return Err(Error::field(
+                        "drive_file",
+                        format!("the same file is already in the library as “{title}” ({status}); tick Allow Duplicate to add it again"),
+                    ));
+                }
             }
         }
         if hc.ctx.is_system {

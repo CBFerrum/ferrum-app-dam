@@ -340,6 +340,17 @@ async fn scenario() {
     t.act(&brand, dup_b, "archive_asset", Value::Null).await.unwrap();
     t.act(&brand, dup_a, "archive_asset", Value::Null).await.unwrap();
     t.insert(&maker, "MediaAsset", dup_asset("Dup C", json!({}))).await; // both twins are archived: it does not count
+    // A refusal tells only of a twin the caller may read: a role that creates assets and reads only its own (a role limited
+    // to approved ones cannot create: its own new Draft would be outside its scope).
+    let scoped_role: ferrum_meta::PermissionDef =
+        serde_json::from_value(json!({"entity": "MediaAsset", "read": true, "create": true, "if_owner": true})).expect("a rule");
+    t.k.set_role_permission(&t.admin, "Scoped Contributor", &scoped_role).await.expect("the role");
+    let scoped = t.user("scoped@brand.test", &["Scoped Contributor", "Drive User"]).await;
+    // Dup C (the maker's) is not theirs to read: the file is no news to them, and the save passes.
+    let scoped_copy = t.insert(&scoped, "MediaAsset", dup_asset("Scoped copy", json!({}))).await;
+    assert_eq!(scoped_copy["title"], "Scoped copy");
+    // Their own they may read, so that twin is named.
+    refused(t.k.insert(&scoped, "MediaAsset", obj(dup_asset("Scoped again", json!({})))).await, "invalid", "already in the library as “Scoped copy”");
 
     // ───────────── usage ─────────────
     let usage = |a: Uuid, channel: &str, on: chrono::NaiveDate| json!({"asset": a.to_string(), "channel": channel, "used_on": on.to_string(), "placement": "Home page"});
