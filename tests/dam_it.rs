@@ -1171,6 +1171,9 @@ async fn scenario() {
     );
     set_from(-1).await;
     assert_eq!(found(user.clone(), "Embargoed").await, vec![embargoed], "after its day a Media User finds it");
+    // A picker lists through the same scope: the same one.
+    let picked = t.k.list(&user, "MediaAsset", &ListQuery { search: Some("Embargoed".into()), ..Default::default() }).await.unwrap().rows;
+    assert_eq!(picked.len(), 1, "offered in a picker after its day");
     preview(&k, tenant, Some(&maker), embargoed).await.expect("served after its day");
     let embargo_link =
         t.act(&brand, embargoed, "share_asset", share("Agency", "Web", today + Duration::days(7), None)).await.unwrap()["link"].as_str().unwrap().to_string();
@@ -1179,6 +1182,25 @@ async fn scenario() {
     assert!(matches!(open(&k, tenant, &embargo_link).await, Err(Error::NotFound(_))), "before its day a link answers as an expired one does");
     set_from(-1).await;
     open(&k, tenant, &embargo_link).await.expect("and again once the day has come");
+    // An asset stored with no date, as a row from before the release: out of sight until the release's own SQL has run,
+    // visible right after it, with no upkeep between.
+    let old_file = upload("oldrow.png", png(91)).await;
+    let old_row = uid(&t.insert(&maker, "MediaAsset", asset("Old row", old_file, "Owned", json!({}))).await["id"]);
+    t.act(&maker, old_row, "submit_asset", Value::Null).await.unwrap();
+    t.act(&brand, old_row, "approve_asset", Value::Null).await.unwrap();
+    {
+        let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+        sqlx::query("update e_media_asset set usable_from = null where tenant_id = $1 and id = $2").bind(tenant).bind(old_row).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    assert!(found(user.clone(), "Old row").await.is_empty(), "a row with no date is not in the rule's range");
+    {
+        let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+        sqlx::raw_sql(include_str!("../packages/dam/sql/001_usable_from.sql")).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    assert_eq!(found(user.clone(), "Old row").await, vec![old_row], "visible right after the release's SQL, before any upkeep");
+    assert!(t.get("MediaAsset", old_row).await["usable_from"].as_str().is_some());
 
     // ───────────── the upkeep's day is the workspace's ─────────────
     // No clock is set: the workspace moves to a zone whose day is not UTC's now (Pago Pago before 10:00 UTC, Kiritimati
