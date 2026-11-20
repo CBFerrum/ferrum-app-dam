@@ -167,6 +167,66 @@ pub(crate) fn pdf_first_page(bytes: &[u8]) -> std::result::Result<Vec<u8>, Strin
     pixmap.into_png().map_err(|e| format!("its first page could not be written: {e}"))
 }
 
+/// A 64-bit difference hash of how a picture looks: its luminance at 9 by 8, each bit saying whether a pixel is brighter
+/// than the one to its right. Pictures that look alike (re-saved, resized) differ in few bits. None when it is no picture.
+pub(crate) fn dhash(picture: &[u8]) -> Option<i64> {
+    let img = image::load_from_memory(picture).ok()?;
+    let g = image::imageops::resize(&img.to_luma8(), 9, 8, FilterType::Triangle);
+    let mut bits: u64 = 0;
+    for y in 0..8 {
+        for x in 0..8 {
+            bits = (bits << 1) | u64::from(g.get_pixel(x, y).0[0] > g.get_pixel(x + 1, y).0[0]);
+        }
+    }
+    Some(bits as i64)
+}
+
+/// The assets whose pictures differ from `hash` in at most `within` bits, nearest first: id and distance. A blank
+/// picture (no bits, or all) never matches and is never matched.
+// ponytail: a scan of the workspace's hashes, one XOR and a bit count per row; fine to a few hundred thousand assets.
+// Past that: split the hash into four 16-bit bands in indexed columns and look up by band.
+pub(crate) async fn nearest(tx: &mut ferrum_kernel::Tx, tenant: Uuid, asset: Uuid, hash: i64, within: i64, limit: i64) -> Result<Vec<(Uuid, i64)>> {
+    if hash == 0 || hash == -1 {
+        return Ok(Vec::new());
+    }
+    Ok(sqlx::query_as(
+        "select id, bit_count((phash # $3)::bit(64))::bigint as d from e_media_asset where tenant_id = $1 and id <> $2 and phash is not null \
+         and phash not in (0, -1) and status <> 'Archived' and bit_count((phash # $3)::bit(64)) <= $4 order by d, id limit $5",
+    )
+    .bind(tenant)
+    .bind(asset)
+    .bind(hash)
+    .bind(within)
+    .bind(limit)
+    .fetch_all(&mut **tx)
+    .await?)
+}
+
+/// Assets made before the hash existed: those with a thumbnail and no hash, 50 a run, from the thumbnail they have.
+pub(crate) async fn catch_up_hashes(k: &Kernel, ctx: &Ctx) -> Result<()> {
+    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
+    let due: Vec<(Uuid, Option<String>)> =
+        sqlx::query_as("select id, thumbnail from e_media_asset where tenant_id = $1 and thumbnail is not null and phash is null order by id limit 50").bind(ctx.tenant).fetch_all(&mut *tx).await?;
+    tx.commit().await?;
+    for (asset, url) in due {
+        let hash = match stored(url.as_deref()) {
+            Some(o) => match k.read_file(ctx, o).await {
+                Ok((_, _, bytes)) => dhash(&bytes),
+                Err(e @ Error::Unavailable(_)) => return Err(e),
+                Err(_) => None,
+            },
+            None => None,
+        };
+        // A thumbnail that cannot be read gets the blank hash, so it is not asked again every run.
+        let hash = hash.unwrap_or(0);
+        let mut tx = k.db.tenant_tx(ctx.tenant).await?;
+        let near = nearest(&mut tx, ctx.tenant, asset, hash, 4, 1).await?.into_iter().next();
+        k.set_values_tx(ctx, &mut tx, "MediaAsset", asset, obj(json!({"phash": hash, "similar_to": near.map(|n| n.0.to_string())}))).await?;
+        tx.commit().await?;
+    }
+    Ok(())
+}
+
 /// A stored file's id from its address (`/files/{id}`).
 pub(crate) fn stored(url: Option<&str>) -> Option<Uuid> {
     url?.strip_prefix("/files/")?.parse().ok()
@@ -213,7 +273,7 @@ async fn batch(k: &Kernel, ctx: &Ctx) -> Result<usize> {
         let mut values = json!({"renditions_of": sha, "width": null, "height": null, "taken": null, "camera": null, "file_credit": null,
                                 "file_copyright": null, "file_title": null, "file_caption": null, "file_keywords": null, "has_location": false,
                                 "file_place": null, "file_people": null, "file_usage_terms": null, "file_licence": null,
-                                "thumbnail": null, "preview": null, "rendition_note": null});
+                                "thumbnail": null, "preview": null, "rendition_note": null, "phash": null, "similar_to": null});
         let mut keywords: Vec<String> = Vec::new();
         if let Some(f) = &drive {
             values.as_object_mut().map(|v| v.extend(obj(f.values())));
@@ -288,6 +348,7 @@ async fn batch(k: &Kernel, ctx: &Ctx) -> Result<usize> {
                                 values["height"] = json!(r.height);
                             }
                             values["thumbnail"] = thumbnail["url"].clone();
+                            values["phash"] = json!(dhash(&r.thumbnail));
                             values["preview"] = preview["url"].clone();
                         }
                     }
@@ -295,7 +356,12 @@ async fn batch(k: &Kernel, ctx: &Ctx) -> Result<usize> {
             },
         }
         let mut tx = k.db.tenant_tx(ctx.tenant).await?;
+        let hash = values["phash"].as_i64();
         k.set_values_tx(ctx, &mut tx, "MediaAsset", asset, obj(values)).await?;
+        if let Some(h) = hash {
+            let near = nearest(&mut tx, ctx.tenant, asset, h, 4, 1).await?.into_iter().next();
+            k.set_values_tx(ctx, &mut tx, "MediaAsset", asset, obj(json!({"similar_to": near.map(|n| n.0.to_string())}))).await?;
+        }
         if !keywords.is_empty() {
             let known = crate::tags::known(&mut tx, ctx.tenant, &keywords).await?;
             if !known.is_empty() {
@@ -323,6 +389,54 @@ mod tests {
             .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90))
             .unwrap();
         out
+    }
+
+    /// The same picture at any size: its luminance is a function of where in it a point is.
+    fn scene(w: u32, h: u32, quality: u8) -> Vec<u8> {
+        let mut out = Vec::new();
+        DynamicImage::ImageRgb8(RgbImage::from_fn(w, h, |x, y| {
+            let (nx, ny) = (f64::from(x) / f64::from(w), f64::from(y) / f64::from(h));
+            let v = (128.0 + 100.0 * (7.0 * nx + 4.0 * ny).sin() * (3.0 * ny).cos()) as u8;
+            Rgb([v, v, v])
+        }))
+        .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality))
+        .unwrap();
+        out
+    }
+
+    fn bits(a: i64, b: i64) -> u32 {
+        ((a ^ b) as u64).count_ones()
+    }
+
+    #[test]
+    fn a_picture_and_its_resized_copy_hash_within_four_bits() {
+        let (a, b) = (dhash(&scene(2000, 1000, 90)).unwrap(), dhash(&scene(640, 320, 60)).unwrap());
+        assert!(bits(a, b) <= 4, "{} bits apart", bits(a, b));
+    }
+
+    #[test]
+    fn different_pictures_are_far_apart() {
+        let ramp = {
+            let mut out = Vec::new();
+            DynamicImage::ImageRgb8(RgbImage::from_fn(900, 800, |x, _| Rgb([(255 - x / 4) as u8; 3]))).write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)).unwrap();
+            out
+        };
+        let checks = {
+            let mut out = Vec::new();
+            DynamicImage::ImageRgb8(RgbImage::from_fn(900, 800, |x, y| Rgb([if (x / 100 + y / 100) % 2 == 0 { 20 } else { 230 }; 3])))
+                .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90))
+                .unwrap();
+            out
+        };
+        assert!(bits(dhash(&ramp).unwrap(), dhash(&checks).unwrap()) > 16);
+    }
+
+    #[test]
+    fn a_blank_picture_hashes_to_no_bits_and_bytes_that_are_no_picture_to_none() {
+        let mut out = Vec::new();
+        DynamicImage::ImageRgb8(RgbImage::from_pixel(64, 64, Rgb([90, 90, 90]))).write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)).unwrap();
+        assert_eq!(dhash(&out), Some(0));
+        assert_eq!(dhash(b"not a picture"), None);
     }
 
     fn size(bytes: &[u8]) -> (u32, u32) {

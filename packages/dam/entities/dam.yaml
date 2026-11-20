@@ -93,7 +93,7 @@
   module: dam
   title_field: title
   search_fields: [tags, description, licensor, file_title, file_caption, file_keywords, file_credit, file_people, file_place]
-  indexes: [[sha256], [drive_file]]
+  indexes: [[sha256], [drive_file], [phash]]
   description: A file in Drive with what may be done with it, and what the file says of itself. Approved, it is the version approved that may be used, while its rights last.
   fields:
     - {name: title, type: data, required: true, in_list: true}
@@ -137,9 +137,22 @@
     - {name: file_usage_terms, type: text, label: Usage Terms In The File, read_only: true, no_copy: true, description: "From its XMP rights: how it may be used, as its licensor wrote"}
     - {name: file_licence, type: data, label: Licence In The File, read_only: true, no_copy: true, description: "From its XMP rights: its licence's web address"}
     - {name: has_location, type: check, label: Records Where It Was Taken, read_only: true, no_copy: true, in_filter: true, description: "Its file records where it was taken. The place is not kept here: remove it from the file before the file goes out"}
+    - {name: phash, type: int, read_only: true, hidden: true, no_copy: true, description: "A 64-bit hash of how its thumbnail looks; pictures that look alike differ in few bits"}
+    - {name: similar_to, type: link, to: MediaAsset, read_only: true, no_copy: true, in_filter: true, label: Looks Like, description: "The asset whose picture was nearly the same when this one's thumbnail was made, if there was one: a note, not a rule"}
     - {name: rendition_note, type: data, read_only: true, no_copy: true, description: "Why it has no renditions"}
     - {name: renditions_of, type: data, read_only: true, no_copy: true, hidden: true, description: "The digest of the file its renditions and facts were made from"}
   actions:
+    - name: find_similar
+      label: Find Look-Alikes
+      permission: read
+      read_only: true
+      params:
+        - {name: distance, type: int, label: How Different, description: "0 to 16 differing bits of 64; 8 when empty. 0 to 4 is the same picture re-saved or resized"}
+      contract:
+        effect: query
+        returns: {type: object, properties: {assets: {type: array, items: {type: object, properties: {id: {type: string, format: uuid},
+                  title: {type: string}, status: {type: string}, distance: {type: integer}}}}}}
+        completion: "The assets the caller may see whose pictures differ from this one's in at most that many bits, nearest first, 50 at most"
     - {name: submit_asset, label: Submit for Review, permission: write, condition: "doc.status == 'Draft'", contract: {effect: transactional_action, completion: "The asset is In Review, committed with this receipt", returns: {type: object, properties: {status: {type: string}}}}}
     - {name: approve_asset, label: Approve It, permission: write, condition: "doc.status == 'In Review'", contract: {effect: transactional_action, completion: "The asset is Approved at the file's current version, by this Brand Manager, committed with this receipt; refused while its file names people whose releases are not held", returns: {type: object, properties: {status: {type: string}}}}}
     - {name: reject_asset, label: Send It Back, permission: write, condition: "doc.status == 'In Review'", params: [{name: note, type: text, label: Why, required: true}], contract: {effect: transactional_action, completion: "The asset is back in Draft with the reason kept on it, committed with this receipt", returns: {type: object, properties: {status: {type: string}}}}}

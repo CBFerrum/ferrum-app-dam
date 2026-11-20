@@ -1006,6 +1006,43 @@ async fn scenario() {
         assert!(!t.get("MediaAsset", *a).await["thumbnail"].is_null(), "every one of the 25 has its thumbnail after one round");
     }
 
+    // ───────────── look-alikes ─────────────
+    let scene = |w: u32, h: u32, quality: u8| {
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(w, h, |x, y| {
+            let (nx, ny) = (f64::from(x) / f64::from(w), f64::from(y) / f64::from(h));
+            let v = (128.0 + 100.0 * (7.0 * nx + 4.0 * ny).sin() * (3.0 * ny).cos()) as u8;
+            image::Rgb([v, v, v])
+        }))
+        .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality))
+        .unwrap();
+        out
+    };
+    let original_file = upload("scene.jpg", scene(1200, 600, 90)).await;
+    let copy_file = upload("scene-small.jpg", scene(640, 320, 60)).await;
+    let original = uid(&t.insert(&maker, "MediaAsset", asset("Scene", original_file, "Owned", json!({}))).await["id"]);
+    let copy = uid(&t.insert(&maker, "MediaAsset", asset("Scene copy", copy_file, "Owned", json!({}))).await["id"]);
+    drain().await;
+    ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
+    assert!(t.get("MediaAsset", original).await["phash"].as_i64().is_some(), "its hash comes with its thumbnail");
+    let noted = t.get("MediaAsset", copy).await;
+    assert_eq!(noted["similar_to"].as_str(), Some(original.to_string().as_str()), "a re-saved copy is noted as a look-alike: {noted:?}");
+    let found = t.act(&brand, copy, "find_similar", Value::Null).await.unwrap();
+    assert_eq!(found["assets"][0]["id"].as_str(), Some(original.to_string().as_str()), "{found}");
+    assert!(found["assets"][0]["distance"].as_i64().unwrap() <= 4);
+    assert!(t.act(&maker, copy, "find_similar", Value::Null).await.is_ok());
+    let seen_by_user = t.k.run_action(&brand, "MediaAsset", copy, "find_similar", json!({"distance": 16})).await.unwrap();
+    assert!(seen_by_user["assets"].is_array());
+    refused(t.act(&brand, copy, "find_similar", json!({"distance": 17})).await, "invalid", "0 to 16");
+    // Assets from before get their hash from the thumbnail they have.
+    {
+        let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+        sqlx::query("update e_media_asset set phash = null where tenant_id = $1 and id = $2").bind(tenant).bind(original).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
+    assert!(t.get("MediaAsset", original).await["phash"].as_i64().is_some(), "caught up");
+
     // ───────────── the upkeep's day is the workspace's ─────────────
     // No clock is set: the workspace moves to a zone whose day is not UTC's now (Pago Pago before 10:00 UTC, Kiritimati
     // after, as the platform's own suites do). A licence whose last day was yesterday there runs out; one whose last day

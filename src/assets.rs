@@ -139,6 +139,7 @@ impl DocHook for AssetHook {
                 }
             }
             "archive_asset" => json!({"status": "Archived"}),
+            "find_similar" => return Ok(Some(similar(hc, doc, params).await?)),
             "share_asset" => {
                 if !decides(hc.ctx) {
                     return Err(Error::Forbidden("a Brand Manager shares an asset outside".into()));
@@ -151,6 +152,26 @@ impl DocHook for AssetHook {
         hc.kernel.set_values_tx(&system, hc.tx, "MediaAsset", asset, obj(values)).await?;
         Ok(Some(json!({"status": status})))
     }
+}
+
+/// `find_similar`: the assets whose pictures look like this one's, nearest first, among those the caller may read.
+async fn similar(hc: &mut HookCtx<'_>, doc: &Doc, params: &Value) -> Result<Value> {
+    let asset = id(doc, "id").ok_or_else(|| Error::internal("an asset without an id"))?;
+    let distance = match params.get("distance").filter(|v| !v.is_null()) {
+        None => 8,
+        Some(v) => v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())).filter(|d| (0..=16).contains(d)).ok_or_else(|| Error::field("distance", "is from 0 to 16"))?,
+    };
+    let Some(hash) = doc.get("phash").and_then(Value::as_i64) else { return Ok(json!({"assets": []})) };
+    let mut out = Vec::new();
+    for (other, d) in crate::renditions::nearest(hc.tx, hc.ctx.tenant, asset, hash, distance, 200).await? {
+        if let Ok(a) = hc.kernel.get_tx(hc.ctx, hc.tx, "MediaAsset", other, false).await {
+            out.push(json!({"id": other, "title": s(&a, "title"), "status": s(&a, "status"), "distance": d}));
+            if out.len() == 50 {
+                break;
+            }
+        }
+    }
+    Ok(json!({"assets": out}))
 }
 
 pub struct UsageHook;

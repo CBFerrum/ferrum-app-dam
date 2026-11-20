@@ -74,6 +74,7 @@ pub async fn maintenance_on(k: &Kernel, tenant: Uuid, today: Option<NaiveDate>) 
     assets::upkeep(k, &ctx, &mut tx, today.unwrap_or_else(|| ctx.today())).await?;
     tx.commit().await?;
     renditions::round(k, &ctx).await?;
+    renditions::catch_up_hashes(k, &ctx).await?;
     Ok(())
 }
 
