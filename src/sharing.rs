@@ -225,9 +225,10 @@ where
         None => (format!("a.id in (select i.asset from {items} i where i.tenant_id = $1 and i.parent_id = $4) and $5::text is not null"), sh.id, String::new()),
     };
     let sql = format!(
-        "select {select} from e_media_asset a where a.tenant_id = $1 and a.status = 'Approved' and (a.usage_expires_on is null or a.usage_expires_on >= $2) \
+        "select {select} from e_media_asset a where a.tenant_id = $1 and {now} \
          and not (a.license = 'Editorial Only' and $3::text in ('Advertising', 'Social')) and {scope} {} {tail}",
-        if asset.is_some() { "and a.id = $6" } else { "" }
+        if asset.is_some() { "and a.id = $6" } else { "" },
+        now = crate::assets::now_sql("$2"),
     );
     let q = sqlx::query_as::<_, T>(&sql).bind(ctx.tenant).bind(ctx.today()).bind(sh.channel.clone().unwrap_or_default()).bind(key).bind(path);
     let q = if let Some(a) = asset { q.bind(a) } else { q };
@@ -334,14 +335,14 @@ async fn download(k: &Kernel, tenant: Uuid, token: &str, only: Option<Uuid>) -> 
             return Err(gone());
         }
         let asset = sh.asset.ok_or_else(gone)?;
-        let approved: Option<(Option<String>, Option<Uuid>, Option<i64>, Option<NaiveDate>)> =
-            sqlx::query_as("select status, drive_file, approved_version, usage_expires_on from e_media_asset where tenant_id = $1 and id = $2")
+        let approved: Option<(Option<String>, Option<Uuid>, Option<i64>, Option<NaiveDate>, Option<NaiveDate>)> =
+            sqlx::query_as("select status, drive_file, approved_version, usage_expires_on, usable_from from e_media_asset where tenant_id = $1 and id = $2")
                 .bind(tenant)
                 .bind(asset)
                 .fetch_optional(&mut *tx)
                 .await?;
-        let Some((Some(status), Some(file), Some(version), last)) = approved else { return Err(gone()) };
-        if status != "Approved" || last.is_some_and(|l| l < today) {
+        let Some((Some(status), Some(file), Some(version), last, from)) = approved else { return Err(gone()) };
+        if !crate::assets::usable_now(Some(&status), last, from, today) {
             return Err(gone());
         }
         (asset, file, version)

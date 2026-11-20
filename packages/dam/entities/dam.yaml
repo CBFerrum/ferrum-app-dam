@@ -112,6 +112,7 @@
     - {name: license, type: select, options: [Owned, Licensed, Royalty Free, Creative Commons, Editorial Only], default: Owned, required: true, in_list: true, in_filter: true}
     - {name: licensor, type: data, description: "Who licensed it, or whom it credits"}
     - {name: usage_expires_on, type: date, in_list: true, description: "The last day it may be used"}
+    - {name: usable_from, type: date, label: Usable From, description: "The first day it may be used, served or shared; empty means today. Before it only a Brand Manager sees or is served it"}
     - {name: rights_contact, type: email, description: "Who is told before its rights end and when they have; whoever added it, unless changed"}
     - {name: reminded_for, type: date, read_only: true, hidden: true, no_copy: true}
     - {name: territories, type: data, description: "Where it may be used; anywhere when empty"}

@@ -1073,6 +1073,41 @@ async fn scenario() {
     ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
     assert!(t.get("MediaAsset", original).await["phash"].as_i64().is_some(), "caught up");
 
+    // ───────────── an asset embargoed until its first day ─────────────
+    let embargo_file = upload("embargo.png", png(90)).await;
+    let embargoed = uid(&t
+        .insert(&maker, "MediaAsset", asset("Embargoed", embargo_file, "Owned", json!({"usable_from": (today + Duration::days(5)).to_string()})))
+        .await["id"]);
+    t.act(&maker, embargoed, "submit_asset", Value::Null).await.unwrap();
+    t.act(&brand, embargoed, "approve_asset", Value::Null).await.unwrap();
+    let set_from = |days: i64| {
+        let k = k.clone();
+        async move {
+            let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+            sqlx::query("update e_media_asset set usable_from = $3::date where tenant_id = $1 and id = $2").bind(tenant).bind(embargoed).bind((today + Duration::days(days)).to_string()).execute(&mut *tx).await.unwrap();
+            tx.commit().await.unwrap();
+        }
+    };
+    assert!(found(user.clone(), "Embargoed").await.is_empty(), "a Media User is not shown it before its day");
+    assert_eq!(found(brand.clone(), "Embargoed").await, vec![embargoed], "a Brand Manager is");
+    assert!(matches!(preview(&k, tenant, Some(&maker), embargoed).await, Err(Error::NotFound(_))), "not served before its day");
+    preview(&k, tenant, Some(&brand), embargoed).await.expect("a Brand Manager is served it");
+    refused(
+        t.act(&brand, embargoed, "share_asset", share("Agency", "Web", today + Duration::days(7), None)).await,
+        "invalid",
+        "before the day the asset may first be used",
+    );
+    set_from(-1).await;
+    assert_eq!(found(user.clone(), "Embargoed").await, vec![embargoed], "after its day a Media User finds it");
+    preview(&k, tenant, Some(&maker), embargoed).await.expect("served after its day");
+    let embargo_link =
+        t.act(&brand, embargoed, "share_asset", share("Agency", "Web", today + Duration::days(7), None)).await.unwrap()["link"].as_str().unwrap().to_string();
+    open(&k, tenant, &embargo_link).await.expect("a link works after its day");
+    set_from(5).await;
+    assert!(matches!(open(&k, tenant, &embargo_link).await, Err(Error::NotFound(_))), "before its day a link answers as an expired one does");
+    set_from(-1).await;
+    open(&k, tenant, &embargo_link).await.expect("and again once the day has come");
+
     // ───────────── the upkeep's day is the workspace's ─────────────
     // No clock is set: the workspace moves to a zone whose day is not UTC's now (Pago Pago before 10:00 UTC, Kiritimati
     // after, as the platform's own suites do). A licence whose last day was yesterday there runs out; one whose last day

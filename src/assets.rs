@@ -15,6 +15,25 @@ use ferrum_kernel::{Ctx, Doc, DocHook, Error, HookCtx, Kernel, Result, Tx};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+/// The one rule of whether an asset may be used now, by its record: approved, its last day not past, its first day come.
+/// Every door that serves, lists or shares an asset to someone who only uses assets asks this (`servable`, or
+/// `NOW_SQL` where a query decides); only a Brand Manager sees an asset outside it.
+pub(crate) fn usable_now(status: Option<&str>, last_day: Option<NaiveDate>, usable_from: Option<NaiveDate>, today: NaiveDate) -> bool {
+    status == Some("Approved") && last_day.is_none_or(|l| l >= today) && usable_from.is_none_or(|f| f <= today)
+}
+
+/// `usable_now` for a query over `e_media_asset a`, as of the date `$today` names.
+pub(crate) fn now_sql(today: &str) -> String {
+    format!("a.status = 'Approved' and (a.usage_expires_on is null or a.usage_expires_on >= {today}) and (a.usable_from is null or a.usable_from <= {today})")
+}
+
+/// May `ctx` be served this asset (its picture, its preview) now? A Brand Manager always; anyone else only within its rights
+/// and days, whatever else they may read of its record.
+pub(crate) fn servable(ctx: &Ctx, doc: &Doc) -> bool {
+    let date = |f: &str| s(doc, f).and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
+    decides(ctx) || usable_now(s(doc, "status"), date("usage_expires_on"), date("usable_from"), ctx.today())
+}
+
 pub(crate) fn decides(ctx: &Ctx) -> bool {
     ctx.is_admin || ctx.roles.iter().any(|r| r == "Brand Manager")
 }
@@ -28,7 +47,7 @@ impl DocHook for AssetHook {
     }
 
     fn fills(&self) -> &'static [&'static str] {
-        &["kind", "content_type", "size", "sha256", "file_version", "rights_contact", "collection_path", "tags"]
+        &["kind", "content_type", "size", "sha256", "file_version", "rights_contact", "collection_path", "tags", "usable_from"]
     }
 
     async fn before_validate(&self, hc: &mut HookCtx<'_>, doc: &mut Doc) -> Result<()> {
@@ -41,6 +60,10 @@ impl DocHook for AssetHook {
         // Whoever adds an asset is told before its rights end, until another is named.
         if doc.get("created_at").is_none_or(Value::is_null) && s(doc, "rights_contact").is_none() && !hc.ctx.email.is_empty() {
             doc.insert("rights_contact".into(), json!(hc.ctx.email.to_lowercase()));
+        }
+        // Empty means usable now: the first day is kept, so a rule can read the clock against it.
+        if s(doc, "usable_from").is_none() {
+            doc.insert("usable_from".into(), json!(hc.ctx.today().to_string()));
         }
         crate::tags::keep(hc, doc).await?;
         Ok(())
@@ -102,7 +125,8 @@ impl DocHook for AssetHook {
         }
         if let Some(o) = old
             && s(o, "status") == Some("Approved")
-            && ["drive_file", "license", "licensor", "usage_expires_on", "territories"].iter().any(|k| s(o, k) != s(doc, k))
+            // An asset made before the first day existed has none: giving it today changes nothing.
+            && ["drive_file", "license", "licensor", "usage_expires_on", "territories", "usable_from"].iter().any(|k| s(o, k) != s(doc, k) && !(*k == "usable_from" && s(o, k).is_none()))
         {
             return Err(Error::invalid("an approved asset keeps its file and rights: send it back for review to change them"));
         }
@@ -202,6 +226,9 @@ impl DocHook for UsageHook {
         let on = s(doc, "used_on").and_then(|v| NaiveDate::parse_from_str(v, "%Y-%m-%d").ok()).ok_or_else(|| Error::field("used_on", "is required"))?;
         if s(&asset, "usage_expires_on").and_then(|v| NaiveDate::parse_from_str(v, "%Y-%m-%d").ok()).is_some_and(|last| on > last) {
             return Err(Error::field("used_on", "is after the last day the asset may be used"));
+        }
+        if s(&asset, "usable_from").and_then(|v| NaiveDate::parse_from_str(v, "%Y-%m-%d").ok()).is_some_and(|first| on < first) {
+            return Err(Error::field("used_on", "is before the day the asset may first be used"));
         }
         let now = match id(&asset, "drive_file") {
             Some(file) => drive::facts(hc.kernel, &elevated(hc.ctx), hc.tx, file, None).await?.filter(|f| !f.trashed).map(|f| f.version_no),

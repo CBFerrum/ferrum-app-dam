@@ -145,6 +145,13 @@ pub(crate) async fn tidy(k: &Kernel, ctx: &Ctx, tx: &mut Tx) -> Result<()> {
     .bind(ctx.tenant)
     .execute(&mut **tx)
     .await?;
+    // 2b. Assets made before the first day existed: it is the day they were made, so a rule can read the clock against it.
+    sqlx::query(
+        "update e_media_asset set usable_from = created_at::date where tenant_id = $1 and id in (select id from e_media_asset where tenant_id = $1 and usable_from is null order by id limit 200)",
+    )
+    .bind(ctx.tenant)
+    .execute(&mut **tx)
+    .await?;
     // 3. Free text becomes tags: once, for assets without rows.
     let rows_table = child_table(ctx, "MediaAsset", "tag_list")?;
     let sql = format!(

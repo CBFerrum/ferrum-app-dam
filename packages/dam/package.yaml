@@ -1,5 +1,5 @@
 package: dam
-version: 0.1.8
+version: 0.1.9
 label: Digital Assets
 description: "Assets kept in Drive with their rights, approved by version, collections, and usage kept within the rights"
 depends: [core, drive]
@@ -39,7 +39,7 @@ roles:
   - name: Media User
     description: Finds approved assets and records where they are used.
     permissions:
-      - {entity: MediaAsset, read: true, where: {status: Approved}}
+      - {entity: MediaAsset, read: true, where: {status: Approved, usable_from: {to_today: 0}}}
       - {entity: AssetCollection, read: true}
       - {entity: AssetUsage, read: true, create: true, if_owner: true}
       - {entity: AssetTag, read: true}
