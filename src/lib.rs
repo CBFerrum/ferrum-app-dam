@@ -15,6 +15,7 @@
 //! so a workspace without the `dam` package never runs them.
 
 mod assets;
+mod bulk;
 mod drive;
 mod embedded;
 mod keys;
@@ -94,6 +95,7 @@ mod tests {
             ("renditions.rs", include_str!("renditions.rs")),
             ("drive.rs", include_str!("drive.rs")),
             ("tags.rs", include_str!("tags.rs")),
+            ("bulk.rs", include_str!("bulk.rs")),
         ] {
             assert!(!source.contains("e_drive_"), "{name} reads a table of Drive's: ask Drive through the gate");
         }

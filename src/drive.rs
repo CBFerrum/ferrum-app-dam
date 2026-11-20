@@ -17,6 +17,7 @@ const ITEM: &str = "drive.drive_space.item_info";
 
 /// Drive's answer for one file.
 pub(crate) struct FileFacts {
+    pub name: Option<String>,
     pub kind: Option<String>,
     pub content_type: Option<String>,
     pub size: i64,
@@ -54,6 +55,7 @@ pub(crate) async fn facts(k: &Kernel, ctx: &Ctx, tx: &mut Tx, file: Uuid, versio
     };
     let text = |f: &str| r.get(f).and_then(Value::as_str).map(str::to_string);
     Ok(Some(FileFacts {
+        name: text("name"),
         kind: text("file_type"),
         content_type: text("content_type"),
         size: r["size"].as_i64().unwrap_or(0),

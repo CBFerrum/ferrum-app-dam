@@ -12,6 +12,36 @@
     - {name: path, type: data, read_only: true, hidden: true, max_length: 400, description: "The ids from the top collection down to this one, each between slashes"}
   indexes: [[parent]]
   actions:
+    - name: add_assets
+      label: Add Assets From Drive
+      permission: read
+      params:
+        - {name: files, type: list, of: data, max_items: 200, label: Files, required: true, description: "Drive file ids, 200 at most"}
+        - {name: license, type: select, options: [Owned, Licensed, Royalty Free, Creative Commons, Editorial Only], label: Licence}
+        - {name: licensor, type: data, label: Licensor}
+        - {name: usage_expires_on, type: date, label: Last Day}
+        - {name: territories, type: data, label: Territories}
+        - {name: tags, type: list, of: data, max_items: 50, label: Tags, description: "Names of tags (or their synonyms) every asset gets"}
+        - name: rows
+          type: list
+          max_items: 200
+          label: Per File
+          description: "What one file gets instead of the defaults"
+          fields:
+            - {name: file, type: data, label: File, required: true}
+            - {name: title, type: data, label: Title}
+            - {name: license, type: data, label: Licence}
+            - {name: licensor, type: data, label: Licensor}
+            - {name: usage_expires_on, type: date, label: Last Day}
+            - {name: territories, type: data, label: Territories}
+            - {name: tags, type: data, label: Tags, description: "Separated by semicolons"}
+            - {name: description, type: text, label: Description}
+            - {name: allow_duplicate, type: check, label: Allow Duplicate}
+      contract:
+        effect: transactional_action
+        returns: {type: object, properties: {made: {type: array, items: {type: object, properties: {file: {type: string}, asset: {type: string}, title: {type: string}}}},
+                  refused: {type: array, items: {type: object, properties: {file: {type: string}, why: {type: string}}}}}}
+        completion: "One asset in this collection for each file not refused; each refusal says why. Nothing is made twice: a file already an asset is refused as a duplicate unless its row allows it"
     - name: share_collection
       label: Share It Outside
       permission: write

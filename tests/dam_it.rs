@@ -947,6 +947,65 @@ async fn scenario() {
     assert!(matches!(set_get(&k, tenant, &selection, "", "").await, Err(Error::NotFound(_))));
     assert!(matches!(set_get(&k, tenant, &selection, &format!("/{}", shelved[1]), "").await, Err(Error::NotFound(_))));
 
+    // ───────────── many assets from Drive files at once ─────────────
+    let bulk = uid(&t.insert(&brand, "AssetCollection", json!({"collection_name": "Bulk"})).await["id"]);
+    let add = |who: Ctx, params: Value| {
+        let k = k.clone();
+        async move { k.run_action(&who, "AssetCollection", bulk, "add_assets", params).await }
+    };
+    let mut bf = Vec::new();
+    for (i, name) in ["bulk1.png", "bulk2.png", "bulk3.png", "bulk4.png", "bulk5.png", "bulk6.png", "bulk7.png"].into_iter().enumerate() {
+        bf.push(upload(name, png(80 + i as u8)).await.to_string());
+    }
+    let done = add(maker.clone(), json!({"files": [bf[0], bf[1], bf[2]], "license": "Owned", "tags": ["Spring"]})).await.expect("added");
+    assert_eq!((done["made"].as_array().unwrap().len(), done["refused"].as_array().unwrap().len()), (3, 0), "{done}");
+    let titles: Vec<&str> = done["made"].as_array().unwrap().iter().map(|m| m["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, ["bulk1", "bulk2", "bulk3"], "titles from the file names");
+    let first = t.get("MediaAsset", uid(&done["made"][0]["asset"])).await;
+    assert_eq!((first["collection"].as_str(), first["tags"].as_str(), first["license"].as_str()), (Some(bulk.to_string().as_str()), Some("Spring"), Some("Owned")));
+    // A row says more for its file.
+    let special = add(
+        maker.clone(),
+        json!({"files": [bf[3]], "rows": [{"file": bf[3], "title": "Special", "license": "Licensed", "licensor": "Pics Ltd", "usage_expires_on": (today + Duration::days(90)).to_string()}]}),
+    )
+    .await
+    .unwrap();
+    let s4 = t.get("MediaAsset", uid(&special["made"][0]["asset"])).await;
+    assert_eq!((s4["title"].as_str(), s4["license"].as_str(), s4["licensor"].as_str()), (Some("Special"), Some("Licensed"), Some("Pics Ltd")));
+    // A refused file does not stop the others, and leaves nothing.
+    let mixed = add(maker.clone(), json!({"files": [bf[4], bf[5], bf[6]], "rows": [{"file": bf[5], "license": "Licensed"}]})).await.unwrap();
+    assert_eq!((mixed["made"].as_array().unwrap().len(), mixed["refused"].as_array().unwrap().len()), (2, 1), "{mixed}");
+    assert!(mixed["refused"][0]["why"].as_str().unwrap().contains("licensor"), "the licence rule's words: {mixed}");
+    // A repeat makes nothing twice; a row may allow it.
+    let again = add(maker.clone(), json!({"files": [bf[0], bf[1], bf[2]]})).await.unwrap();
+    assert_eq!((again["made"].as_array().unwrap().len(), again["refused"].as_array().unwrap().len()), (0, 3));
+    assert!(again["refused"][0]["why"].as_str().unwrap().contains("already in the library"), "{again}");
+    let allowed = add(maker.clone(), json!({"files": [bf[0]], "rows": [{"file": bf[0], "allow_duplicate": true}]})).await.unwrap();
+    assert_eq!(allowed["made"].as_array().unwrap().len(), 1, "{allowed}");
+    // Who may, and what is checked first.
+    refused(add(user.clone(), json!({"files": [bf[0]]})).await, "forbidden", "");
+    let hidden = uid(&k
+        .run_action(&other, "DriveSpace", other_space_id, "upload", json!({"folder": other_root, "name": "bulkprivate.png", "content_base64": base64::engine::general_purpose::STANDARD.encode(png(88))}))
+        .await
+        .unwrap()["id"])
+    .to_string();
+    let theirs = add(maker.clone(), json!({"files": [hidden]})).await.unwrap();
+    assert!(theirs["refused"][0]["why"].as_str().unwrap().contains("you can open in Drive"), "{theirs}");
+    let many: Vec<String> = (0..201).map(|_| Uuid::now_v7().to_string()).collect();
+    refused(add(maker.clone(), json!({"files": many})).await, "invalid", "at a time");
+    refused(add(maker.clone(), json!({"files": [bf[0]], "tags": ["Nonesuch"]})).await, "invalid", "is not a tag");
+    // A backlog of renditions drains in one round.
+    let mut pictures = Vec::new();
+    for i in 0..25u8 {
+        let f = upload(Box::leak(format!("backlog{i}.jpg").into_boxed_str()), photo(64, 48, i)).await;
+        pictures.push(uid(&t.insert(&maker, "MediaAsset", asset(&format!("Backlog {i}"), f, "Owned", json!({}))).await["id"]));
+    }
+    drain().await;
+    ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
+    for a in &pictures {
+        assert!(!t.get("MediaAsset", *a).await["thumbnail"].is_null(), "every one of the 25 has its thumbnail after one round");
+    }
+
     // ───────────── the upkeep's day is the workspace's ─────────────
     // No clock is set: the workspace moves to a zone whose day is not UTC's now (Pago Pago before 10:00 UTC, Kiritimati
     // after, as the platform's own suites do). A licence whose last day was yesterday there runs out; one whose last day

@@ -176,6 +176,20 @@ pub(crate) fn stored(url: Option<&str>) -> Option<Uuid> {
 /// last looked at. A store that is unavailable stops the round, to be tried again; any other file
 /// that cannot be read keeps a note.
 pub(crate) async fn round(k: &Kernel, ctx: &Ctx) -> Result<usize> {
+    // A backlog drains at the speed the files can be read, well inside the upkeep's 270 seconds.
+    // ponytail: S7's X1 moves this work to Drive's jobs; until then batches repeat for at most 40 seconds.
+    let began = std::time::Instant::now();
+    let mut total = 0;
+    loop {
+        let n = batch(k, ctx).await?;
+        total += n;
+        if (n as i64) < PER_ROUND || began.elapsed() >= std::time::Duration::from_secs(40) {
+            return Ok(total);
+        }
+    }
+}
+
+async fn batch(k: &Kernel, ctx: &Ctx) -> Result<usize> {
     let mut tx = k.db.tenant_tx(ctx.tenant).await?;
     let due: Vec<(Uuid, Uuid, Option<String>, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
         "select a.id, a.drive_file, a.thumbnail, a.preview, a.tags, a.sha256 from e_media_asset a \

@@ -268,6 +268,9 @@ impl DocHook for CollectionHook {
     }
 
     async fn action(&self, hc: &mut HookCtx<'_>, name: &str, doc: &Doc, params: &Value) -> Result<Option<Value>> {
+        if name == "add_assets" {
+            return Ok(Some(crate::bulk::add_assets(hc, doc, params).await?));
+        }
         if name != "share_collection" {
             return Ok(None);
         }
