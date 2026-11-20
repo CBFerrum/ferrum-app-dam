@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ending, storedUrl } from "./Home";
+import { countRequest, filtersOf, parseQuery, shareRequest, toSearch, tree, viewSearch } from "./library";
 import { player, previewUrl } from "./View";
 
 describe("the library", () => {
@@ -41,5 +42,37 @@ describe("an asset seen whole", () => {
     expect(player("image/webp")).toBe("image");
     for (const t of ["text/html", "image/svg+xml", "application/zip", "", null]) expect(player(t)).toBeNull();
     expect(previewUrl("a/b")).toBe("/api/app/dam/preview/a%2Fb");
+  });
+});
+
+describe("the library's query", () => {
+  const c = "0190f1a2-3b4c-7d5e-8f60-123456789abc";
+  it("survives the URL and drops what it does not know", () => {
+    const q = parseQuery(`q=logo&collection=${c}&below=1&license=Owned&kind=Nonsense&evil=1&sort=last_day`);
+    expect(q).toMatchObject({ q: "logo", collection: c, below: true, license: "Owned", kind: "", sort: "last_day" });
+    expect(parseQuery(toSearch(q))).toEqual(q);
+    expect(parseQuery("collection=not-an-id&below=1").below).toBe(false);
+  });
+  it("makes filters: below is a like on the path, a tag is the table's field", () => {
+    const q = parseQuery(`collection=${c}&below=1&tag=${c}&status=Approved`);
+    expect(filtersOf(q)).toEqual([["collection_path", "like", `%/${c}/%`], ["tag_list.tag", "=", c], ["status", "=", "Approved"]]);
+  });
+  it("leaves a facet's own filter out of its counts", () => {
+    const q = parseQuery("q=logo&license=Owned&status=Approved");
+    expect(countRequest(q, "license", "Licensed")).toEqual({ filters: [["status", "=", "Approved"], ["license", "=", "Licensed"]], search: "logo" });
+  });
+  it("builds a tree from flat collections, a missing parent at the top", () => {
+    const t = tree([{ id: "b", collection_name: "B", parent: "a" }, { id: "a", collection_name: "A" }, { id: "x", collection_name: "X", parent: "gone" }]);
+    expect(t.map((n) => n.id)).toEqual(["a", "x"]);
+    expect(t[0]!.children.map((n) => n.id)).toEqual(["b"]);
+  });
+  it("ignores a shared view that is not a library search", () => {
+    expect(viewSearch({ filters: [] })).toBeNull();
+    expect(viewSearch({ dam_library: "license=Owned&x=1" })).toBe("license=Owned");
+  });
+  it("shares the first with the rest", () => {
+    const r = shareRequest(["a", "b", "c"], { recipient: "X" });
+    expect(r.path).toBe("/api/v1/MediaAsset/a/actions/share_asset");
+    expect(r.body).toEqual({ recipient: "X", with: ["b", "c"] });
   });
 });

@@ -35,7 +35,7 @@ const LIMIT = 5;
 const day = (v: unknown) => formatValue({ type: "date" }, v);
 
 /** An asset's thumbnail, read with the person's own rights (it is seen by whoever sees the asset). */
-function Thumbnail({ asset }: { asset: Row }) {
+export function Thumbnail({ asset }: { asset: Row }) {
   const url = storedUrl(asset.thumbnail);
   const blob = useQuery({ queryKey: ["dam", "thumbnail", url], enabled: !!url, staleTime: Infinity, queryFn: ({ signal }) => fetchBlob(url!, signal) });
   const [src, setSrc] = useState<string>();
@@ -69,6 +69,9 @@ export function Home() {
   });
   const create = (
     <>
+      <ButtonLink to="/library" variant="outline">
+        {t("Browse the library")}
+      </ButtonLink>
       <ButtonLink to="/add" variant="outline" icon="upload">
         {t("Add from Drive")}
       </ButtonLink>
