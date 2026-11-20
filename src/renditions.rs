@@ -276,7 +276,9 @@ async fn batch(k: &Kernel, ctx: &Ctx) -> Result<usize> {
                                 "thumbnail": null, "preview": null, "rendition_note": null, "phash": null, "similar_to": null});
         let mut keywords: Vec<String> = Vec::new();
         if let Some(f) = &drive {
-            values.as_object_mut().map(|v| v.extend(obj(f.values())));
+            if let Some(v) = values.as_object_mut() {
+                v.extend(obj(f.values()));
+            }
         }
         let note = |v: &mut Value, why: String| v["rendition_note"] = json!(why);
         let not_image = (file_type.as_deref() != Some("Image")).then(|| {
