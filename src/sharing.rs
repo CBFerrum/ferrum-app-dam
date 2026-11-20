@@ -191,8 +191,7 @@ async fn find(ctx: &Ctx, tx: &mut Tx, token: &str, counted: bool, lock: bool) ->
         if counted { "and coalesce(s.downloads, 0) < coalesce(s.max_downloads, $4)" } else { "" },
         if lock { "for update of s" } else { "" }
     );
-    let row: Option<RawShare> =
-        sqlx::query_as(&sql).bind(ctx.tenant).bind(digest(token)).bind(ctx.today()).bind(DOWNLOADS).fetch_optional(&mut **tx).await?;
+    let row: Option<RawShare> = sqlx::query_as(&sql).bind(ctx.tenant).bind(digest(token)).bind(ctx.today()).bind(DOWNLOADS).fetch_optional(&mut **tx).await?;
     Ok(row.map(|r| ShareRow {
         id: r.0,
         asset: r.1,
@@ -217,7 +216,12 @@ where
     let items = crate::tags::child_table(ctx, "AssetShare", "items")?;
     let (scope, key, path) = match sh.collection {
         Some(c) if sh.below => {
-            let path: Option<String> = sqlx::query_scalar("select path from e_asset_collection where tenant_id = $1 and id = $2").bind(ctx.tenant).bind(c).fetch_optional(&mut **tx).await?.flatten();
+            let path: Option<String> = sqlx::query_scalar("select path from e_asset_collection where tenant_id = $1 and id = $2")
+                .bind(ctx.tenant)
+                .bind(c)
+                .fetch_optional(&mut **tx)
+                .await?
+                .flatten();
             // A collection without a path yet gives nothing below it (never everything).
             ("a.collection_path like $5 || '%' and $4::uuid is not null".to_string(), c, path.filter(|p| p.len() > 1).unwrap_or_else(|| "~none~".into()))
         }
@@ -266,7 +270,12 @@ async fn open(k: &Kernel, req: &SiteRequest, token: &str) -> Result<SiteResponse
         Some(sh) if sh.set => match &k.settings.public_url {
             Some(base) => {
                 let slug: String = sqlx::query_scalar("select slug from tenant where id = $1").bind(req.tenant).fetch_one(&k.db.pool).await?;
-                Ok(SiteResponse { status: 302, content_type: "text/plain".into(), headers: vec![("location".into(), format!("{}/dam/s/{slug}/{token}", base.trim_end_matches('/')))], body: Vec::new() })
+                Ok(SiteResponse {
+                    status: 302,
+                    content_type: "text/plain".into(),
+                    headers: vec![("location".into(), format!("{}/dam/s/{slug}/{token}", base.trim_end_matches('/')))],
+                    body: Vec::new(),
+                })
             }
             None => listing(k, req, token).await,
         },
@@ -278,13 +287,23 @@ type Listed = (Uuid, String, Option<String>, Option<i64>, Option<String>, Option
 
 /// What a set link gives: a page of it, nothing written. Every failure is an unknown link.
 async fn listing(k: &Kernel, req: &SiteRequest, token: &str) -> Result<SiteResponse> {
-    k.rate_limit(&format!("dam|set|{}|{}", req.tenant, req.client_ip), std::time::Duration::from_secs(60), 300, "too many requests: try again in a minute").await?;
-    let offset = req.query.get("offset").and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).filter(|o| (0..=100_000).contains(o)).unwrap_or(0);
+    k.rate_limit(&format!("dam|set|{}|{}", req.tenant, req.client_ip), std::time::Duration::from_secs(60), 300, "too many requests: try again in a minute")
+        .await?;
+    let offset =
+        req.query.get("offset").and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).filter(|o| (0..=100_000).contains(o)).unwrap_or(0);
     let ctx = Ctx::system(req.tenant, k.registry.schema(req.tenant).await?);
     let mut tx = k.db.tenant_tx(req.tenant).await?;
     let sh = find(&ctx, &mut tx, token, false, false).await?.filter(|s| s.set).ok_or_else(gone)?;
     let all: Vec<(Uuid,)> = in_set(&ctx, &mut tx, &sh, "a.id", "", None).await?;
-    let page: Vec<Listed> = in_set(&ctx, &mut tx, &sh, "a.id, a.title, a.kind, a.size::bigint, a.content_type, a.thumbnail", &format!("order by a.title, a.id limit {PAGE} offset {offset}"), None).await?;
+    let page: Vec<Listed> = in_set(
+        &ctx,
+        &mut tx,
+        &sh,
+        "a.id, a.title, a.kind, a.size::bigint, a.content_type, a.thumbnail",
+        &format!("order by a.title, a.id limit {PAGE} offset {offset}"),
+        None,
+    )
+    .await?;
     tx.commit().await?;
     let assets: Vec<Value> = page
         .into_iter()
@@ -298,7 +317,8 @@ async fn listing(k: &Kernel, req: &SiteRequest, token: &str) -> Result<SiteRespo
 
 /// One asset's thumbnail through a set link (not counted).
 async fn thumbnail(k: &Kernel, req: &SiteRequest, token: &str, asset: &str) -> Result<SiteResponse> {
-    k.rate_limit(&format!("dam|set|{}|{}", req.tenant, req.client_ip), std::time::Duration::from_secs(60), 300, "too many requests: try again in a minute").await?;
+    k.rate_limit(&format!("dam|set|{}|{}", req.tenant, req.client_ip), std::time::Duration::from_secs(60), 300, "too many requests: try again in a minute")
+        .await?;
     let asset: Uuid = asset.parse().map_err(|_| gone())?;
     let ctx = Ctx::system(req.tenant, k.registry.schema(req.tenant).await?);
     let mut tx = k.db.tenant_tx(req.tenant).await?;
@@ -310,7 +330,11 @@ async fn thumbnail(k: &Kernel, req: &SiteRequest, token: &str, asset: &str) -> R
     Ok(SiteResponse::file(
         200,
         &info.content_type,
-        vec![("cache-control".into(), "private, max-age=300".into()), ("x-content-type-options".into(), "nosniff".into()), ("x-robots-tag".into(), "noindex".into())],
+        vec![
+            ("cache-control".into(), "private, max-age=300".into()),
+            ("x-content-type-options".into(), "nosniff".into()),
+            ("x-robots-tag".into(), "noindex".into()),
+        ],
         object,
     ))
 }
@@ -325,7 +349,8 @@ async fn download(k: &Kernel, tenant: Uuid, token: &str, only: Option<Uuid>) -> 
     let sh = find(&ctx, &mut tx, token, true, true).await?.ok_or_else(gone)?;
     // The asset still approved, within its days, its file still the version approved.
     let (asset, file, version) = if sh.set {
-        let found: Vec<(Uuid, Option<Uuid>, Option<i64>)> = in_set(&ctx, &mut tx, &sh, "a.id, a.drive_file, a.approved_version", "", Some(only.ok_or_else(gone)?)).await?;
+        let found: Vec<(Uuid, Option<Uuid>, Option<i64>)> =
+            in_set(&ctx, &mut tx, &sh, "a.id, a.drive_file, a.approved_version", "", Some(only.ok_or_else(gone)?)).await?;
         match found.into_iter().next() {
             Some((a, Some(f), Some(v))) => (a, f, v),
             _ => return Err(gone()),
@@ -363,7 +388,8 @@ async fn download(k: &Kernel, tenant: Uuid, token: &str, only: Option<Uuid>) -> 
             .await?;
         if !used {
             let placement = format!("Shared with {} until {}", sh.recipient.clone().unwrap_or_default(), sh.until);
-            let usage = json!({"asset": asset.to_string(), "channel": sh.channel, "used_on": today.to_string(), "placement": placement, "share": sh.id.to_string()});
+            let usage =
+                json!({"asset": asset.to_string(), "channel": sh.channel, "used_on": today.to_string(), "placement": placement, "share": sh.id.to_string()});
             k.insert_tx(&ctx, &mut tx, "AssetUsage", obj(usage)).await.map_err(|_| gone())?;
         }
     }

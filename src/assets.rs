@@ -183,7 +183,11 @@ async fn similar(hc: &mut HookCtx<'_>, doc: &Doc, params: &Value) -> Result<Valu
     let asset = id(doc, "id").ok_or_else(|| Error::internal("an asset without an id"))?;
     let distance = match params.get("distance").filter(|v| !v.is_null()) {
         None => 8,
-        Some(v) => v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())).filter(|d| (0..=16).contains(d)).ok_or_else(|| Error::field("distance", "is from 0 to 16"))?,
+        Some(v) => v
+            .as_i64()
+            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+            .filter(|d| (0..=16).contains(d))
+            .ok_or_else(|| Error::field("distance", "is from 0 to 16"))?,
     };
     let Some(hash) = doc.get("phash").and_then(Value::as_i64) else { return Ok(json!({"assets": []})) };
     let mut out = Vec::new();

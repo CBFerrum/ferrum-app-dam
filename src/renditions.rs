@@ -206,7 +206,10 @@ pub(crate) async fn nearest(tx: &mut ferrum_kernel::Tx, tenant: Uuid, asset: Uui
 pub(crate) async fn catch_up_hashes(k: &Kernel, ctx: &Ctx) -> Result<()> {
     let mut tx = k.db.tenant_tx(ctx.tenant).await?;
     let due: Vec<(Uuid, Option<String>)> =
-        sqlx::query_as("select id, thumbnail from e_media_asset where tenant_id = $1 and thumbnail is not null and phash is null order by id limit 50").bind(ctx.tenant).fetch_all(&mut *tx).await?;
+        sqlx::query_as("select id, thumbnail from e_media_asset where tenant_id = $1 and thumbnail is not null and phash is null order by id limit 50")
+            .bind(ctx.tenant)
+            .fetch_all(&mut *tx)
+            .await?;
     tx.commit().await?;
     for (asset, url) in due {
         let hash = match stored(url.as_deref()) {
@@ -420,7 +423,9 @@ mod tests {
     fn different_pictures_are_far_apart() {
         let ramp = {
             let mut out = Vec::new();
-            DynamicImage::ImageRgb8(RgbImage::from_fn(900, 800, |x, _| Rgb([(255 - x / 4) as u8; 3]))).write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)).unwrap();
+            DynamicImage::ImageRgb8(RgbImage::from_fn(900, 800, |x, _| Rgb([(255 - x / 4) as u8; 3])))
+                .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90))
+                .unwrap();
             out
         };
         let checks = {
@@ -436,7 +441,9 @@ mod tests {
     #[test]
     fn a_blank_picture_hashes_to_no_bits_and_bytes_that_are_no_picture_to_none() {
         let mut out = Vec::new();
-        DynamicImage::ImageRgb8(RgbImage::from_pixel(64, 64, Rgb([90, 90, 90]))).write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)).unwrap();
+        DynamicImage::ImageRgb8(RgbImage::from_pixel(64, 64, Rgb([90, 90, 90])))
+            .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90))
+            .unwrap();
         assert_eq!(dhash(&out), Some(0));
         assert_eq!(dhash(b"not a picture"), None);
     }

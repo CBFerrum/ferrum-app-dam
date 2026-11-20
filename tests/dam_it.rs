@@ -892,7 +892,13 @@ async fn scenario() {
     let shelf = uid(&t.insert(&brand, "AssetCollection", json!({"collection_name": "Shelf"})).await["id"]);
     let inner = uid(&t.insert(&brand, "AssetCollection", json!({"collection_name": "Shelf inside", "parent": shelf.to_string()})).await["id"]);
     let mut shelved = Vec::new();
-    for (title, fill, coll, license) in [("Shelf A", 71, shelf, "Owned"), ("Shelf B", 72, shelf, "Owned"), ("Shelf C", 73, inner, "Owned"), ("Shelf Editorial", 74, shelf, "Editorial Only"), ("Shelf Draft", 75, shelf, "Owned")] {
+    for (title, fill, coll, license) in [
+        ("Shelf A", 71, shelf, "Owned"),
+        ("Shelf B", 72, shelf, "Owned"),
+        ("Shelf C", 73, inner, "Owned"),
+        ("Shelf Editorial", 74, shelf, "Editorial Only"),
+        ("Shelf Draft", 75, shelf, "Owned"),
+    ] {
         let f = upload(Box::leak(format!("{title}.png").into_boxed_str()), png(fill)).await;
         let a = uid(&t.insert(&maker, "MediaAsset", asset(title, f, license, json!({"collection": coll.to_string()}))).await["id"]);
         if title != "Shelf Draft" {
@@ -902,7 +908,8 @@ async fn scenario() {
         shelved.push(a);
     }
     refused(
-        t.k.run_action(&maker, "AssetCollection", shelf, "share_collection", json!({"recipient": "X", "channel": "Web", "expires_on": today.to_string()})).await,
+        t.k.run_action(&maker, "AssetCollection", shelf, "share_collection", json!({"recipient": "X", "channel": "Web", "expires_on": today.to_string()}))
+            .await,
         "forbidden",
         "a Brand Manager",
     );
@@ -912,16 +919,32 @@ async fn scenario() {
     assert!(shelf_link.contains("/dam/set/"), "{made}");
     let titles = set_titles(&k, tenant, &shelf_link).await;
     assert_eq!(titles, ["Shelf A", "Shelf B"], "approved, in its days, not editorial for advertising; not what is inside without with_below");
-    let below = t.k.run_action(&brand, "AssetCollection", shelf, "share_collection", shelf_args("Web", true, 5)).await.unwrap()["link"].as_str().unwrap().to_string();
+    let below =
+        t.k.run_action(&brand, "AssetCollection", shelf, "share_collection", shelf_args("Web", true, 5)).await.unwrap()["link"].as_str().unwrap().to_string();
     assert_eq!(set_titles(&k, tenant, &below).await, ["Shelf A", "Shelf B", "Shelf C", "Shelf Editorial"], "with what is below, editorial for the web");
     // A download is counted and recorded once; an asset outside the set is not found.
     let a_id = shelved[0].to_string();
     let c_id = shelved[2].to_string();
     set_get(&k, tenant, &shelf_link, &format!("/{a_id}"), "").await.expect("downloaded");
     set_get(&k, tenant, &shelf_link, &format!("/{a_id}"), "").await.expect("downloaded again");
-    let sh = t.k.list(&brand, "AssetShare", &ListQuery { filters: ferrum_kernel::query::parse_filters(&json!({"collection": shelf.to_string(), "max_downloads": 3})).unwrap(), ..Default::default() }).await.unwrap().rows;
+    let sh =
+        t.k.list(
+            &brand,
+            "AssetShare",
+            &ListQuery {
+                filters: ferrum_kernel::query::parse_filters(&json!({"collection": shelf.to_string(), "max_downloads": 3})).unwrap(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .rows;
     assert_eq!(sh[0]["downloads"], 2);
-    let used = t.k.list(&brand, "AssetUsage", &ListQuery { filters: ferrum_kernel::query::parse_filters(&json!({"asset": a_id})).unwrap(), ..Default::default() }).await.unwrap().rows;
+    let used =
+        t.k.list(&brand, "AssetUsage", &ListQuery { filters: ferrum_kernel::query::parse_filters(&json!({"asset": a_id})).unwrap(), ..Default::default() })
+            .await
+            .unwrap()
+            .rows;
     assert_eq!(used.iter().filter(|u| !u["share"].is_null()).count(), 1, "one use for the link, however many downloads");
     assert!(matches!(set_get(&k, tenant, &shelf_link, &format!("/{c_id}"), "").await, Err(Error::NotFound(_))), "another collection's asset");
     set_get(&k, tenant, &shelf_link, &format!("/{}", shelved[1]), "").await.expect("third download");
@@ -930,33 +953,64 @@ async fn scenario() {
     t.act(&brand, shelved[0], "archive_asset", Value::Null).await.unwrap();
     assert!(!set_titles(&k, tenant, &below).await.contains(&"Shelf A".to_string()));
     // A selection is fixed when shared.
-    let one = t.act(&brand, shelved[1], "share_asset", json!({"recipient": "Agency", "channel": "Web", "expires_on": (today + Duration::days(3)).to_string(), "with": [shelved[2].to_string()]})).await.expect("a selection");
+    let one = t
+        .act(
+            &brand,
+            shelved[1],
+            "share_asset",
+            json!({"recipient": "Agency", "channel": "Web", "expires_on": (today + Duration::days(3)).to_string(), "with": [shelved[2].to_string()]}),
+        )
+        .await
+        .expect("a selection");
     let selection = one["link"].as_str().unwrap().to_string();
     assert_eq!(set_titles(&k, tenant, &selection).await, ["Shelf B", "Shelf C"]);
     refused(
-        t.act(&brand, shelved[1], "share_asset", json!({"recipient": "Agency", "channel": "Web", "expires_on": (today + Duration::days(3)).to_string(), "with": [shelved[4].to_string()]})).await,
+        t.act(
+            &brand,
+            shelved[1],
+            "share_asset",
+            json!({"recipient": "Agency", "channel": "Web", "expires_on": (today + Duration::days(3)).to_string(), "with": [shelved[4].to_string()]}),
+        )
+        .await,
         "invalid",
         "is not approved",
     );
     let many: Vec<String> = (0..201).map(|_| Uuid::now_v7().to_string()).collect();
     refused(
-        t.act(&brand, shelved[1], "share_asset", json!({"recipient": "Agency", "channel": "Web", "expires_on": (today + Duration::days(3)).to_string(), "with": many})).await,
+        t.act(
+            &brand,
+            shelved[1],
+            "share_asset",
+            json!({"recipient": "Agency", "channel": "Web", "expires_on": (today + Duration::days(3)).to_string(), "with": many}),
+        )
+        .await,
         "invalid",
         "200 assets at most",
     );
     // Stopped, all of it gives nothing.
-    let stopped = t.k.list(&brand, "AssetShare", &ListQuery { filters: ferrum_kernel::query::parse_filters(&json!({"recipient": "Agency"})).unwrap(), ..Default::default() }).await.unwrap().rows;
+    let stopped = t
+        .k
+        .list(&brand, "AssetShare", &ListQuery { filters: ferrum_kernel::query::parse_filters(&json!({"recipient": "Agency"})).unwrap(), ..Default::default() })
+        .await
+        .unwrap()
+        .rows;
     t.k.run_action(&brand, "AssetShare", uid(&stopped[0]["id"]), "revoke_share", Value::Null).await.expect("stopped");
     assert!(matches!(set_get(&k, tenant, &selection, "", "").await, Err(Error::NotFound(_))));
     assert!(matches!(set_get(&k, tenant, &selection, &format!("/{}", shelved[1]), "").await, Err(Error::NotFound(_))));
     // Two downloads at once never pass the limit: both wait on the link's row, held here, and exactly one is counted.
-    let last_one = t.k.run_action(&brand, "AssetCollection", shelf, "share_collection", shelf_args("Web", true, 1)).await.unwrap()["link"].as_str().unwrap().to_string();
+    let last_one =
+        t.k.run_action(&brand, "AssetCollection", shelf, "share_collection", shelf_args("Web", true, 1)).await.unwrap()["link"].as_str().unwrap().to_string();
     let hash = {
         use sha2::{Digest, Sha256};
         hex::encode(Sha256::digest(last_one.rsplit('/').next().unwrap().as_bytes()))
     };
     let mut hold = k.db.tenant_tx(tenant).await.unwrap();
-    sqlx::query("select id from e_asset_share where tenant_id = $1 and token_hash = $2 for update").bind(tenant).bind(&hash).fetch_one(&mut *hold).await.unwrap();
+    sqlx::query("select id from e_asset_share where tenant_id = $1 and token_hash = $2 for update")
+        .bind(tenant)
+        .bind(&hash)
+        .fetch_one(&mut *hold)
+        .await
+        .unwrap();
     let racers: Vec<_> = (0..2)
         .map(|_| {
             let (k, link, target) = (k.clone(), last_one.clone(), shelved[1]);
@@ -964,7 +1018,10 @@ async fn scenario() {
         })
         .collect();
     loop {
-        let waiting: i64 = sqlx::query_scalar("select count(*) from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()").fetch_one(&mut *hold).await.unwrap();
+        let waiting: i64 = sqlx::query_scalar("select count(*) from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()")
+            .fetch_one(&mut *hold)
+            .await
+            .unwrap();
         if waiting >= 2 {
             break;
         }
@@ -992,7 +1049,10 @@ async fn scenario() {
     let titles: Vec<&str> = done["made"].as_array().unwrap().iter().map(|m| m["title"].as_str().unwrap()).collect();
     assert_eq!(titles, ["bulk1", "bulk2", "bulk3"], "titles from the file names");
     let first = t.get("MediaAsset", uid(&done["made"][0]["asset"])).await;
-    assert_eq!((first["collection"].as_str(), first["tags"].as_str(), first["license"].as_str()), (Some(bulk.to_string().as_str()), Some("Spring"), Some("Owned")));
+    assert_eq!(
+        (first["collection"].as_str(), first["tags"].as_str(), first["license"].as_str()),
+        (Some(bulk.to_string().as_str()), Some("Spring"), Some("Owned"))
+    );
     // A row says more for its file.
     let special = add(
         maker.clone(),
@@ -1015,7 +1075,13 @@ async fn scenario() {
     // Who may, and what is checked first.
     refused(add(user.clone(), json!({"files": [bf[0]]})).await, "forbidden", "");
     let hidden = uid(&k
-        .run_action(&other, "DriveSpace", other_space_id, "upload", json!({"folder": other_root, "name": "bulkprivate.png", "content_base64": base64::engine::general_purpose::STANDARD.encode(png(88))}))
+        .run_action(
+            &other,
+            "DriveSpace",
+            other_space_id,
+            "upload",
+            json!({"folder": other_root, "name": "bulkprivate.png", "content_base64": base64::engine::general_purpose::STANDARD.encode(png(88))}),
+        )
         .await
         .unwrap()["id"])
     .to_string();
@@ -1084,7 +1150,13 @@ async fn scenario() {
         let k = k.clone();
         async move {
             let mut tx = k.db.tenant_tx(tenant).await.unwrap();
-            sqlx::query("update e_media_asset set usable_from = $3::date where tenant_id = $1 and id = $2").bind(tenant).bind(embargoed).bind((today + Duration::days(days)).to_string()).execute(&mut *tx).await.unwrap();
+            sqlx::query("update e_media_asset set usable_from = $3::date where tenant_id = $1 and id = $2")
+                .bind(tenant)
+                .bind(embargoed)
+                .bind((today + Duration::days(days)).to_string())
+                .execute(&mut *tx)
+                .await
+                .unwrap();
             tx.commit().await.unwrap();
         }
     };
