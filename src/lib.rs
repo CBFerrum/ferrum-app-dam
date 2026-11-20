@@ -15,10 +15,13 @@
 //! so a workspace without the `dam` package never runs them.
 
 mod assets;
+mod drive;
 mod embedded;
+mod keys;
 mod preview;
 mod renditions;
 mod sharing;
+mod tags;
 mod watermark;
 
 use chrono::NaiveDate;
@@ -41,11 +44,15 @@ pub fn packages() -> std::result::Result<Vec<ferrum_meta::Package>, ferrum_meta:
 
 /// Registers this app's document hooks, and the shared links' public route.
 pub fn register(hooks: &mut HookRegistry) {
+    keys::remember(hooks.vault());
     hooks
         .register("MediaAsset", Arc::new(assets::AssetHook))
+        .register("AssetCollection", Arc::new(tags::CollectionHook))
+        .register("AssetTag", Arc::new(tags::TagHook))
         .register("AssetUsage", Arc::new(assets::UsageHook))
         .register("AssetShare", Arc::new(assets::ShareHook));
     hooks.add_site("dam", Arc::new(sharing::DamSite));
+    hooks.add_event_sink(Arc::new(drive::FileChanges));
 }
 
 /// This app's reports: none of its own yet.
@@ -77,6 +84,20 @@ pub(crate) fn obj(v: Value) -> Doc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_source_file_reads_drives_tables() {
+        for (name, source) in [
+            ("assets.rs", include_str!("assets.rs")),
+            ("sharing.rs", include_str!("sharing.rs")),
+            ("preview.rs", include_str!("preview.rs")),
+            ("renditions.rs", include_str!("renditions.rs")),
+            ("drive.rs", include_str!("drive.rs")),
+            ("tags.rs", include_str!("tags.rs")),
+        ] {
+            assert!(!source.contains("e_drive_"), "{name} reads a table of Drive's: ask Drive through the gate");
+        }
+    }
 
     #[test]
     fn the_interface_is_a_release_the_platform_takes() {

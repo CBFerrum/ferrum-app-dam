@@ -177,11 +177,9 @@ fn stored(url: Option<&str>) -> Option<Uuid> {
 /// that cannot be read keeps a note.
 pub(crate) async fn round(k: &Kernel, ctx: &Ctx) -> Result<usize> {
     let mut tx = k.db.tenant_tx(ctx.tenant).await?;
-    let due: Vec<(Uuid, Option<String>, Option<String>, Option<String>, Option<String>, Option<i64>, Option<String>, Option<String>)> = sqlx::query_as(
-        "select a.id, f.sha256, v.stored_file, a.thumbnail, a.preview, f.size, f.file_type, a.tags from e_media_asset a \
-         join e_drive_file f on f.tenant_id = a.tenant_id and f.id = a.drive_file \
-         left join e_drive_file_version v on v.tenant_id = f.tenant_id and v.file = f.id and v.version_no = f.version_no \
-         where a.tenant_id = $1 and a.renditions_of is distinct from f.sha256 order by a.id limit $2",
+    let due: Vec<(Uuid, Uuid, Option<String>, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+        "select a.id, a.drive_file, a.thumbnail, a.preview, a.tags, a.sha256 from e_media_asset a \
+         where a.tenant_id = $1 and a.drive_file is not null and coalesce(a.file_version, 1) <> 0 and a.renditions_of is distinct from a.sha256 order by a.id limit $2",
     )
     .bind(ctx.tenant)
     .bind(PER_ROUND)
@@ -189,11 +187,23 @@ pub(crate) async fn round(k: &Kernel, ctx: &Ctx) -> Result<usize> {
     .await?;
     tx.commit().await?;
     let n = due.len();
-    for (asset, sha, object, old_thumbnail, old_preview, size, file_type, tags) in due {
+    for (asset, file, old_thumbnail, old_preview, tags, own_sha) in due {
+        // What Drive says of the file now: a late event costs nothing, the facts are written with the renditions.
+        let mut ask = k.db.tenant_tx(ctx.tenant).await?;
+        let drive = crate::drive::facts(k, ctx, &mut ask, file, None).await?;
+        ask.commit().await?;
+        let (sha, object, size, file_type) = match &drive {
+            Some(f) => (f.sha256.clone(), f.stored_file.map(|o| o.to_string()), Some(f.size), f.kind.clone()),
+            None => (own_sha, None, None, None),
+        };
         let mut values = json!({"renditions_of": sha, "width": null, "height": null, "taken": null, "camera": null, "file_credit": null,
                                 "file_copyright": null, "file_title": null, "file_caption": null, "file_keywords": null, "has_location": false,
                                 "file_place": null, "file_people": null, "file_usage_terms": null, "file_licence": null,
                                 "thumbnail": null, "preview": null, "rendition_note": null});
+        let mut keywords: Vec<String> = Vec::new();
+        if let Some(f) = &drive {
+            values.as_object_mut().map(|v| v.extend(obj(f.values())));
+        }
         let note = |v: &mut Value, why: String| v["rendition_note"] = json!(why);
         let not_image = (file_type.as_deref() != Some("Image")).then(|| {
             format!(
@@ -224,12 +234,11 @@ pub(crate) async fn round(k: &Kernel, ctx: &Ctx) -> Result<usize> {
                     values["file_licence"] = json!(f.licence);
                     values["has_location"] = json!(f.located);
                     if !f.keywords.is_empty() {
-                        let words = f.keywords.join(", ");
-                        // Its keywords are its tags when it has none.
+                        values["file_keywords"] = json!(f.keywords.join(", "));
+                        // Those of its keywords that are tags in the vocabulary are its tags, when it has none.
                         if tags.as_deref().is_none_or(|t| t.trim().is_empty()) {
-                            values["tags"] = json!(words);
+                            keywords = f.keywords.clone();
                         }
-                        values["file_keywords"] = json!(words);
                     }
                     let orientation = f.orientation;
                     // Decoding and scaling hold a thread: not the one answering requests.
@@ -273,6 +282,13 @@ pub(crate) async fn round(k: &Kernel, ctx: &Ctx) -> Result<usize> {
         }
         let mut tx = k.db.tenant_tx(ctx.tenant).await?;
         k.set_values_tx(ctx, &mut tx, "MediaAsset", asset, obj(values)).await?;
+        if !keywords.is_empty() {
+            let known = crate::tags::known(&mut tx, ctx.tenant, &keywords).await?;
+            if !known.is_empty() {
+                let rows: Vec<Value> = known.iter().map(|t| json!({"tag": t.to_string()})).collect();
+                k.update_tx(ctx, &mut tx, "MediaAsset", asset, obj(json!({"tag_list": rows})), None).await?;
+            }
+        }
         tx.commit().await?;
         // The renditions of the version before, no longer the asset's.
         for old in [old_thumbnail, old_preview].iter().filter_map(|u| stored(u.as_deref())) {

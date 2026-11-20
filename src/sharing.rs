@@ -116,26 +116,22 @@ async fn open(k: &Kernel, tenant: Uuid, token: &str) -> Result<SiteResponse> {
     .await?;
     let (share, asset, watermark) = share.ok_or_else(gone)?;
     // The asset still approved, within its days, its file still the version approved.
-    let approved: Option<(Option<String>, Option<Uuid>, Option<i64>, Option<i64>, Option<chrono::NaiveDate>)> = sqlx::query_as(
-        "select a.status, a.drive_file, a.approved_version, f.version_no, a.usage_expires_on from e_media_asset a \
-         left join e_drive_file f on f.tenant_id = a.tenant_id and f.id = a.drive_file where a.tenant_id = $1 and a.id = $2",
-    )
-    .bind(tenant)
-    .bind(asset)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some((Some(status), Some(file), Some(version), current, last)) = approved else { return Err(gone()) };
-    if status != "Approved" || current != Some(version) || last.is_some_and(|l| l < today) {
-        return Err(gone());
-    }
-    let stored: Option<Option<String>> =
-        sqlx::query_scalar("select stored_file from e_drive_file_version where tenant_id = $1 and file = $2 and version_no = $3")
+    let approved: Option<(Option<String>, Option<Uuid>, Option<i64>, Option<chrono::NaiveDate>)> =
+        sqlx::query_as("select status, drive_file, approved_version, usage_expires_on from e_media_asset where tenant_id = $1 and id = $2")
             .bind(tenant)
-            .bind(file)
-            .bind(version)
+            .bind(asset)
             .fetch_optional(&mut *tx)
             .await?;
-    let object: Uuid = stored.flatten().and_then(|o| o.parse().ok()).ok_or_else(gone)?;
+    let Some((Some(status), Some(file), Some(version), last)) = approved else { return Err(gone()) };
+    if status != "Approved" || last.is_some_and(|l| l < today) {
+        return Err(gone());
+    }
+    // Drive says now whether its file is still the version approved: never a version kept from an earlier answer.
+    let facts = crate::drive::facts(k, &ctx, &mut tx, file, Some(version)).await?.ok_or_else(gone)?;
+    if facts.trashed || facts.version_no != version {
+        return Err(gone());
+    }
+    let object: Uuid = facts.asked.ok_or_else(gone)?;
     sqlx::query("update e_asset_share set downloads = coalesce(downloads, 0) + 1, last_downloaded_at = $3 where tenant_id = $1 and id = $2")
         .bind(tenant)
         .bind(share)

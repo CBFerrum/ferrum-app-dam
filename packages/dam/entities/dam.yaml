@@ -8,7 +8,38 @@
     - {name: collection_name, type: data, required: true, unique: true, in_list: true}
     - {name: owner, type: email, in_list: true}
     - {name: description, type: text}
-  list: {columns: [collection_name, owner], sort: collection_name asc}
+    - {name: parent, type: link, to: AssetCollection, in_list: true, in_filter: true, description: "The collection it is in; empty at the top"}
+    - {name: path, type: data, read_only: true, hidden: true, max_length: 400, description: "The ids from the top collection down to this one, each between slashes"}
+  indexes: [[parent]]
+  list: {columns: [collection_name, owner, parent], sort: collection_name asc}
+
+- name: AssetTag
+  label: Tag
+  label_plural: Tags
+  kind: master
+  module: dam
+  title_field: tag_name
+  search_fields: [synonyms]
+  description: "A word assets are found by, in one spelling. Its synonyms find it too."
+  fields:
+    - {name: tag_name, type: data, required: true, unique: true, max_length: 60, in_list: true}
+    - {name: synonyms, type: data, max_length: 400, in_list: true, description: "Other words for it, separated by commas: a file's keywords that match one become this tag"}
+    - {name: description, type: text}
+  list: {columns: [tag_name, synonyms], sort: tag_name asc}
+
+- name: AssetTagRow
+  label: Tag
+  kind: child
+  fields:
+    - {name: tag, type: link, to: AssetTag, required: true, in_list: true}
+
+- name: DamSettings
+  label: Digital Assets Settings
+  kind: settings
+  module: dam
+  description: "When people are told that an asset's rights are ending."
+  fields:
+    - {name: reminder_days, type: int, default: 30, min: 0, max: 365, description: "Days before an approved asset's last day that its contact and its collection's owner are told; 0 = no reminder. They are always told when it has expired"}
 
 - name: MediaAsset
   label: Asset
@@ -17,7 +48,7 @@
   module: dam
   title_field: title
   search_fields: [tags, description, licensor, file_title, file_caption, file_keywords, file_credit, file_people, file_place]
-  indexes: [[sha256]]
+  indexes: [[sha256], [drive_file]]
   description: A file in Drive with what may be done with it, and what the file says of itself. Approved, it is the version approved that may be used, while its rights last.
   fields:
     - {name: title, type: data, required: true, in_list: true}
@@ -27,12 +58,17 @@
     - {name: content_type, type: data, read_only: true}
     - {name: size, type: int, label: Size (Bytes), read_only: true}
     - {name: sha256, type: data, label: SHA-256, read_only: true}
+    - {name: file_version, type: int, read_only: true, no_copy: true, hidden: true, description: "The file's version as Drive last said it; empty: not asked yet; 0: Drive no longer has the file"}
     - {name: collection, type: link, to: AssetCollection, in_list: true, in_filter: true}
-    - {name: tags, type: data, description: "Words to find it by"}
+    - {name: tags, type: data, read_only: true, hidden: true, max_length: 2000, description: "Its tags and their synonyms as text, kept for search"}
+    - {name: tag_list, type: table, of: AssetTagRow, label: Tags}
+    - {name: collection_path, type: data, read_only: true, hidden: true, max_length: 400, in_filter: true, description: "Its collection's path: filter with like '%/<collection id>/%' for a collection and everything below"}
     - {name: description, type: text}
     - {name: license, type: select, options: [Owned, Licensed, Royalty Free, Creative Commons, Editorial Only], default: Owned, required: true, in_list: true, in_filter: true}
     - {name: licensor, type: data, description: "Who licensed it, or whom it credits"}
     - {name: usage_expires_on, type: date, in_list: true, description: "The last day it may be used"}
+    - {name: rights_contact, type: email, description: "Who is told before its rights end and when they have; whoever added it, unless changed"}
+    - {name: reminded_for, type: date, read_only: true, hidden: true, no_copy: true}
     - {name: territories, type: data, description: "Where it may be used; anywhere when empty"}
     - {name: people_released, type: check, label: Releases Held, description: "Releases are held for anyone who can be recognised in it"}
     - {name: status, type: select, options: [Draft, In Review, Approved, Expired, Archived], default: Draft, read_only: true, no_copy: true, in_list: true, in_filter: true}

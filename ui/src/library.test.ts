@@ -16,6 +16,12 @@ describe("the library", () => {
     );
     expect(l.map((x) => x.id)).toEqual(["a", "b"]);
   });
+
+  it("uses the days the workspace sets", () => {
+    const l = [{ id: "a", usage_expires_on: "2026-11-10" }, { id: "b", usage_expires_on: "2026-11-24" }];
+    expect(ending(l, "2026-11-04", 14).map((x) => x.id)).toEqual(["a"]);
+    expect(ending(l, "2026-11-04", 30).map((x) => x.id)).toEqual(["a", "b"]);
+  });
 });
 
 describe("thumbnails", () => {

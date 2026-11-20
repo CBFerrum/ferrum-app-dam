@@ -8,7 +8,7 @@
   "New asset": "नई संपत्ति",
   "Open the record": "रिकॉर्ड खोलें",
   "Records where it was taken": "रिकॉर्ड जहाँ इसका उपयोग हुआ",
-  "Rights ending in 30 days": "30 दिनों में समाप्त होने वाले अधिकार",
+  "Rights ending in {days} days": "{days} दिनों में समाप्त होने वाले अधिकार",
   "The file": "फ़ाइल",
   "The library": "लाइब्रेरी",
   "Waiting for review": "समीक्षा की प्रतीक्षा में",

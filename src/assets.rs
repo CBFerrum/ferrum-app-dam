@@ -5,31 +5,18 @@
 //! expires it. A usage is of an approved asset, of the version approved, within its days, and an
 //! editorial-only asset is not used to sell.
 
+use crate::drive;
 use crate::obj;
 use async_trait::async_trait;
 use chrono::NaiveDate;
 use ferrum_domain::util::{b, elevated, id, s};
+use ferrum_kernel::messages::{Message, Recipient};
 use ferrum_kernel::{Ctx, Doc, DocHook, Error, HookCtx, Kernel, Result, Tx};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 fn decides(ctx: &Ctx) -> bool {
     ctx.is_admin || ctx.roles.iter().any(|r| r == "Brand Manager")
-}
-
-/// The Drive file's type, content type, size, digest and version.
-async fn file_facts(
-    tx: &mut Tx,
-    tenant: Uuid,
-    file: Option<Uuid>,
-) -> Result<Option<(Option<String>, Option<String>, Option<i64>, Option<String>, Option<i64>)>> {
-    Ok(sqlx::query_as(
-        "select file_type, content_type, size, sha256, version_no from e_drive_file where tenant_id = $1 and id = $2 and not coalesce(trashed, false)",
-    )
-    .bind(tenant)
-    .bind(file)
-    .fetch_optional(&mut **tx)
-    .await?)
 }
 
 pub struct AssetHook;
@@ -41,22 +28,34 @@ impl DocHook for AssetHook {
     }
 
     fn fills(&self) -> &'static [&'static str] {
-        &["kind", "content_type", "size", "sha256"]
+        &["kind", "content_type", "size", "sha256", "file_version", "rights_contact", "collection_path", "tags"]
     }
 
     async fn before_validate(&self, hc: &mut HookCtx<'_>, doc: &mut Doc) -> Result<()> {
-        if let Some((kind, ctype, size, sha, _)) = file_facts(hc.tx, hc.ctx.tenant, id(doc, "drive_file")).await? {
-            doc.insert("kind".into(), json!(kind));
-            doc.insert("content_type".into(), json!(ctype));
-            doc.insert("size".into(), json!(size));
-            doc.insert("sha256".into(), json!(sha));
+        if let Some(file) = id(doc, "drive_file")
+            && let Some(f) = drive::facts(hc.kernel, &elevated(hc.ctx), hc.tx, file, None).await?
+            && !f.trashed
+        {
+            doc.extend(obj(f.values()));
         }
+        // Whoever adds an asset is told before its rights end, until another is named.
+        if doc.get("created_at").is_none_or(Value::is_null) && s(doc, "rights_contact").is_none() && !hc.ctx.email.is_empty() {
+            doc.insert("rights_contact".into(), json!(hc.ctx.email.to_lowercase()));
+        }
+        crate::tags::keep(hc, doc).await?;
         Ok(())
     }
 
     async fn validate(&self, hc: &mut HookCtx<'_>, doc: &Doc) -> Result<()> {
-        if file_facts(hc.tx, hc.ctx.tenant, id(doc, "drive_file")).await?.is_none() {
-            return Err(Error::field("drive_file", "is not a file in Drive, or it is in the trash"));
+        // The upkeep's own saves (the system) do not ask again: a file gone from Drive is the sink's to mark.
+        if !hc.ctx.is_system {
+            let there = match id(doc, "drive_file") {
+                Some(file) => drive::facts(hc.kernel, &elevated(hc.ctx), hc.tx, file, None).await?.is_some_and(|f| !f.trashed),
+                None => false,
+            };
+            if !there {
+                return Err(Error::field("drive_file", "is not a file in Drive, or it is in the trash"));
+            }
         }
         match s(doc, "license") {
             Some("Licensed") if s(doc, "licensor").is_none() || s(doc, "usage_expires_on").is_none() => {
@@ -94,6 +93,13 @@ impl DocHook for AssetHook {
         if hc.ctx.is_system {
             return Ok(());
         }
+        // Only a file the person may open in Drive: they could not otherwise see what they publish.
+        if old.is_none_or(|o| id(o, "drive_file") != id(doc, "drive_file"))
+            && let Some(file) = id(doc, "drive_file")
+            && !drive::may_open(hc, file).await?
+        {
+            return Err(Error::field("drive_file", "is not a file you can open in Drive"));
+        }
         if let Some(o) = old
             && s(o, "status") == Some("Approved")
             && ["drive_file", "license", "licensor", "usage_expires_on", "territories"].iter().any(|k| s(o, k) != s(doc, k))
@@ -117,7 +123,10 @@ impl DocHook for AssetHook {
                     if s(doc, "file_people").is_some_and(|p| !p.trim().is_empty()) && !b(doc, "people_released") {
                         return Err(Error::invalid("its file names people it shows: hold their releases (Releases Held) before approving it"));
                     }
-                    let version = file_facts(hc.tx, hc.ctx.tenant, id(doc, "drive_file")).await?.and_then(|f| f.4);
+                    let version = match id(doc, "drive_file") {
+                        Some(file) => drive::facts(hc.kernel, &elevated(hc.ctx), hc.tx, file, None).await?.filter(|f| !f.trashed).map(|f| f.version_no),
+                        None => None,
+                    };
                     json!({"status": "Approved", "approved_by": hc.ctx.email, "approved_version": version})
                 } else {
                     let why = params
@@ -173,7 +182,10 @@ impl DocHook for UsageHook {
         if s(&asset, "usage_expires_on").and_then(|v| NaiveDate::parse_from_str(v, "%Y-%m-%d").ok()).is_some_and(|last| on > last) {
             return Err(Error::field("used_on", "is after the last day the asset may be used"));
         }
-        let now = file_facts(hc.tx, hc.ctx.tenant, id(&asset, "drive_file")).await?.and_then(|f| f.4);
+        let now = match id(&asset, "drive_file") {
+            Some(file) => drive::facts(hc.kernel, &elevated(hc.ctx), hc.tx, file, None).await?.filter(|f| !f.trashed).map(|f| f.version_no),
+            None => None,
+        };
         if now != asset.get("approved_version").and_then(Value::as_i64) {
             return Err(Error::field("asset", "its file changed since it was approved"));
         }
@@ -194,26 +206,87 @@ impl DocHook for UsageHook {
     }
 }
 
-/// Approved assets as of `today`: expired past their last day, and back to review when their file
-/// has a version newer than the one approved.
+/// Approved assets as of `today`: expired past their last day (and their people told, once), back to review when the
+/// file's version Drive last told is newer than the one approved, and those whose rights end soon reminded, once for
+/// each last day. Then what was made before the newer parts is caught up.
 pub(crate) async fn upkeep(k: &Kernel, ctx: &Ctx, tx: &mut Tx, today: NaiveDate) -> Result<()> {
-    let approved: Vec<(Uuid, Option<NaiveDate>, Option<i64>, Option<i64>)> = sqlx::query_as(
-        "select a.id, a.usage_expires_on, a.approved_version, f.version_no from e_media_asset a left join e_drive_file f on f.tenant_id = a.tenant_id and f.id = a.drive_file \
-         where a.tenant_id = $1 and a.status = 'Approved'",
+    drive::catch_up(k, ctx, tx).await?;
+    let approved: Vec<(Uuid, Option<NaiveDate>, Option<i64>, Option<i64>, Option<String>, Option<String>)> = sqlx::query_as(
+        "select a.id, a.usage_expires_on, a.approved_version, a.file_version, a.rights_contact, c.owner from e_media_asset a \
+         left join e_asset_collection c on c.tenant_id = a.tenant_id and c.id = a.collection \
+         where a.tenant_id = $1 and a.status = 'Approved' order by a.id for update of a",
     )
     .bind(ctx.tenant)
     .fetch_all(&mut **tx)
     .await?;
-    for (asset, last, approved_version, now) in approved {
+    for (asset, last, approved_version, now, contact, owner) in approved {
         let values = if last.is_some_and(|l| l < today) {
             json!({"status": "Expired"})
-        } else if now != approved_version {
+        } else if now.is_some_and(|n| n != 0 && Some(n) != approved_version) {
             json!({"status": "In Review", "review_note": format!("The file has a new version since version {} was approved", approved_version.unwrap_or(0))})
         } else {
             continue;
         };
+        let expired = values["status"] == "Expired";
         k.set_values_tx(ctx, tx, "MediaAsset", asset, obj(values)).await?;
+        // The status change is the once: the row is locked, and an expired asset is not selected again.
+        if expired {
+            send(k, ctx, tx, "dam.rights_expired", asset, [contact, owner]).await?;
+        }
     }
+    remind(k, ctx, tx, today).await?;
+    crate::tags::tidy(k, ctx, tx).await
+}
+
+/// Reminders of rights ending, each once for each last day: the date reminded for is kept, so a new last day is
+/// reminded again. An asset approved inside the window is reminded at the next upkeep.
+async fn remind(k: &Kernel, ctx: &Ctx, tx: &mut Tx, today: NaiveDate) -> Result<()> {
+    let days: i64 = sqlx::query_scalar::<_, Option<i64>>("select reminder_days::bigint from e_dam_settings where tenant_id = $1 limit 1")
+        .bind(ctx.tenant)
+        .fetch_optional(&mut **tx)
+        .await?
+        .flatten()
+        .unwrap_or(30);
+    if days <= 0 {
+        return Ok(());
+    }
+    let due: Vec<(Uuid, NaiveDate, Option<String>, Option<String>)> = sqlx::query_as(
+        "select a.id, a.usage_expires_on, a.rights_contact, c.owner from e_media_asset a \
+         left join e_asset_collection c on c.tenant_id = a.tenant_id and c.id = a.collection \
+         where a.tenant_id = $1 and a.status = 'Approved' and a.usage_expires_on >= $2 and a.usage_expires_on <= $3 \
+         and a.reminded_for is distinct from a.usage_expires_on order by a.id limit 200 for update of a",
+    )
+    .bind(ctx.tenant)
+    .bind(today)
+    .bind(today + chrono::Duration::days(days))
+    .fetch_all(&mut **tx)
+    .await?;
+    for (asset, last, contact, owner) in due {
+        send(k, ctx, tx, "dam.rights_ending", asset, [contact, owner]).await?;
+        k.set_values_tx(ctx, tx, "MediaAsset", asset, obj(json!({"reminded_for": last.to_string()}))).await?;
+    }
+    Ok(())
+}
+
+/// Message `template` about an asset to the addresses in `to`, once each, in `tx`; no one left to tell is no message.
+async fn send(k: &Kernel, ctx: &Ctx, tx: &mut Tx, template: &str, asset: Uuid, to: [Option<String>; 2]) -> Result<()> {
+    let mut people: Vec<String> = Vec::new();
+    for e in to.into_iter().flatten().map(|e| e.trim().to_lowercase()).filter(|e| !e.is_empty()) {
+        if !people.contains(&e) {
+            people.push(e);
+        }
+    }
+    if people.is_empty() {
+        return Ok(());
+    }
+    let m = Message {
+        template: template.into(),
+        entity: Some("MediaAsset".into()),
+        record: Some(asset),
+        to: people.iter().map(|e| Recipient::address(e)).collect(),
+        ..Default::default()
+    };
+    ferrum_kernel::messages::send(k, tx, ctx, &m).await?;
     Ok(())
 }
 

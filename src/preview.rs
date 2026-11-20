@@ -44,16 +44,9 @@ pub(crate) async fn preview(k: &Kernel, req: &SiteRequest, asset: &str) -> Resul
     let file = id(&doc, "drive_file").ok_or_else(|| Error::NotFound("its file".into()))?;
     let ctx = Ctx::system(user.tenant, k.registry.schema(user.tenant).await?);
     let mut tx = k.db.tenant_tx(user.tenant).await?;
-    let stored: Option<Option<String>> = sqlx::query_scalar(
-        "select v.stored_file from e_drive_file f join e_drive_file_version v on v.tenant_id = f.tenant_id and v.file = f.id and v.version_no = f.version_no \
-         where f.tenant_id = $1 and f.id = $2",
-    )
-    .bind(user.tenant)
-    .bind(file)
-    .fetch_optional(&mut *tx)
-    .await?;
+    let facts = crate::drive::facts(k, &ctx, &mut tx, file, None).await?;
     tx.commit().await?;
-    let object: Uuid = stored.flatten().and_then(|o| o.parse().ok()).ok_or_else(|| Error::NotFound("its file's content".into()))?;
+    let object: Uuid = facts.and_then(|f| f.stored_file).ok_or_else(|| Error::NotFound("its file's content".into()))?;
     let info = k.file_info(&ctx, object).await?;
     if !previewable(&info.content_type) {
         return Err(Error::NotFound(format!("a preview of a file of type {}", info.content_type)));

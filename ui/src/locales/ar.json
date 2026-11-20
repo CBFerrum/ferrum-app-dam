@@ -8,7 +8,7 @@
   "New asset": "أصل جديد",
   "Open the record": "افتح السجل",
   "Records where it was taken": "السجلات التي أُخذ فيها",
-  "Rights ending in 30 days": "حقوق تنتهي خلال 30 يومًا",
+  "Rights ending in {days} days": "حقوق تنتهي خلال {days} يومًا",
   "The file": "الملف",
   "The library": "المكتبة",
   "Waiting for review": "بانتظار المراجعة",
