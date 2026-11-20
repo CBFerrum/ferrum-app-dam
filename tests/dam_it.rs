@@ -510,6 +510,9 @@ async fn scenario() {
     drain().await;
     ferrum_app_dam::maintenance_on(&k, tenant, Some(last_day + Duration::days(1))).await.unwrap();
     assert_eq!(t.status(stock).await, "Expired");
+    // Its rights ended: a contributor is not served its picture; a Brand Manager still is.
+    assert!(matches!(preview(&k, tenant, Some(&maker), stock).await, Err(Error::NotFound(_))), "expired: not served to a contributor");
+    preview(&k, tenant, Some(&brand), stock).await.expect("a Brand Manager sees it to renew its rights");
     // A file deleted for good sends its asset back, and its links give nothing.
     let gone_file = upload("gone.png", png(61)).await;
     let gone = uid(&t.insert(&maker, "MediaAsset", asset("Gone", gone_file, "Owned", json!({}))).await["id"]);

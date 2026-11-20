@@ -4,7 +4,7 @@
 //! could run in this workspace's origin). An office document's thumbnail comes from the picture of
 //! its first page it carries (ODF always does; OOXML when saved with one).
 
-use ferrum_domain::util::id;
+use ferrum_domain::util::{id, s};
 use ferrum_kernel::{Ctx, Error, Kernel, Result, SiteRequest, SiteResponse};
 use std::io::{Cursor, Read};
 use uuid::Uuid;
@@ -41,6 +41,11 @@ pub(crate) async fn preview(k: &Kernel, req: &SiteRequest, asset: &str) -> Resul
     let asset: Uuid = asset.parse().map_err(|_| Error::NotFound("asset".into()))?;
     // The person's own rights: an asset they cannot see is not found.
     let doc = k.get(user, "MediaAsset", asset, false).await?;
+    // An asset whose rights have ended is not served to those who only use assets: it is found only by a Brand Manager.
+    let ended = s(&doc, "usage_expires_on").and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()).is_some_and(|last| last < user.today());
+    if (ended || matches!(s(&doc, "status"), Some("Expired" | "Archived"))) && !crate::assets::decides(user) {
+        return Err(Error::NotFound("asset".into()));
+    }
     let file = id(&doc, "drive_file").ok_or_else(|| Error::NotFound("its file".into()))?;
     let ctx = Ctx::system(user.tenant, k.registry.schema(user.tenant).await?);
     let mut tx = k.db.tenant_tx(user.tenant).await?;
