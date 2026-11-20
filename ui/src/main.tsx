@@ -46,6 +46,7 @@ mountApp({
       errorElement: <RouteError />,
       children: [
         { index: true, lazy: () => import("./Home").then((m) => ({ Component: m.Home })) },
+        { path: "add", lazy: () => import("./Add").then((m) => ({ Component: m.Add })) },
         { path: "view/:id", lazy: () => import("./View").then((m) => ({ Component: m.View })) },
         { path: "e/:entity", lazy: page("ListView") },
         { path: "e/:entity/:id", lazy: page("FormView") },

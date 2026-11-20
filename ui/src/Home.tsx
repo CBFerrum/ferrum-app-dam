@@ -68,9 +68,14 @@ export function Home() {
     },
   });
   const create = (
-    <ButtonLink to="/e/MediaAsset/new" variant="primary" icon="plus">
-      {t("New asset")}
-    </ButtonLink>
+    <>
+      <ButtonLink to="/add" variant="outline" icon="upload">
+        {t("Add from Drive")}
+      </ButtonLink>
+      <ButtonLink to="/e/MediaAsset/new" variant="primary" icon="plus">
+        {t("New asset")}
+      </ButtonLink>
+    </>
   );
   if (q.isPending) return (
     <PageStack>
