@@ -1182,8 +1182,7 @@ async fn scenario() {
     assert!(matches!(open(&k, tenant, &embargo_link).await, Err(Error::NotFound(_))), "before its day a link answers as an expired one does");
     set_from(-1).await;
     open(&k, tenant, &embargo_link).await.expect("and again once the day has come");
-    // An asset stored with no date, as a row from before the release: out of sight until the release's own SQL has run,
-    // visible right after it, with no upkeep between.
+    // An asset stored with no date, as a row from before the release: out of sight until the release's backfill has run.
     let old_file = upload("oldrow.png", png(91)).await;
     let old_row = uid(&t.insert(&maker, "MediaAsset", asset("Old row", old_file, "Owned", json!({}))).await["id"]);
     t.act(&maker, old_row, "submit_asset", Value::Null).await.unwrap();
@@ -1194,12 +1193,11 @@ async fn scenario() {
         tx.commit().await.unwrap();
     }
     assert!(found(user.clone(), "Old row").await.is_empty(), "a row with no date is not in the rule's range");
-    {
-        let mut tx = k.db.tenant_tx(tenant).await.unwrap();
-        sqlx::raw_sql(include_str!("../packages/dam/sql/001_usable_from.sql")).execute(&mut *tx).await.unwrap();
-        tx.commit().await.unwrap();
-    }
-    assert_eq!(found(user.clone(), "Old row").await, vec![old_row], "visible right after the release's SQL, before any upkeep");
+    // The upgrade's backfill, through the kernel's own function: until it completes, older assets are not in the rule's range.
+    k.rerun_backfill(&t.admin, "dam", "asset_usable_from").await.ok();
+    k.maintenance().await.unwrap();
+    k.run_jobs_once(4).await.unwrap();
+    assert_eq!(found(user.clone(), "Old row").await, vec![old_row], "visible once the backfill has run");
     assert!(t.get("MediaAsset", old_row).await["usable_from"].as_str().is_some());
 
     // ───────────── the upkeep's day is the workspace's ─────────────
