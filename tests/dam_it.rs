@@ -527,7 +527,13 @@ async fn scenario() {
         t.act(&brand, gone, "share_asset", share("Gone test", "Web", today + Duration::days(3), None)).await.unwrap()["link"].as_str().unwrap().to_string();
     open(&k, tenant, &gone_link).await.expect("while its file is there");
     k.run_action(&maker, "DriveSpace", space_id, "trash", json!({"item": gone_file})).await.expect("trashed");
-    k.run_action(&maker, "DriveSpace", space_id, "delete_forever", json!({"item": gone_file})).await.expect("deleted for good");
+    // Drive's link guard refuses to delete a file an asset links to, so the announcement of deletion for good is sent here.
+    assert!(matches!(k.run_action(&maker, "DriveSpace", space_id, "delete_forever", json!({"item": gone_file})).await, Err(Error::Conflict(_))));
+    {
+        let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+        ferrum_kernel::outbox::enqueue(&mut tx, tenant, "drive.files_removed", None, None, json!({"files": [gone_file.to_string()]})).await.unwrap();
+        tx.commit().await.unwrap();
+    }
     drain().await;
     let g = t.get("MediaAsset", gone).await;
     assert_eq!(
