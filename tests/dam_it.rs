@@ -734,11 +734,7 @@ async fn scenario() {
     let print = uid(&t.insert(&brand, "AssetCollection", json!({"collection_name": "Print", "parent": collection.to_string()})).await["id"]);
     assert_eq!(t.get("AssetCollection", print).await["path"], format!("/{campaigns}/{collection}/{print}/"), "the ids from the top down");
     // A cycle and a ninth level are refused.
-    refused(
-        t.k.update(&brand, "AssetCollection", campaigns, obj(json!({"parent": print.to_string()})), None).await,
-        "invalid",
-        "make a cycle",
-    );
+    refused(t.k.update(&brand, "AssetCollection", campaigns, obj(json!({"parent": print.to_string()})), None).await, "invalid", "make a cycle");
     let mut below = print;
     for level in 4..=8 {
         below = uid(&t.insert(&brand, "AssetCollection", json!({"collection_name": format!("Level {level}"), "parent": below.to_string()})).await["id"]);
@@ -996,7 +992,7 @@ async fn scenario() {
         )
         .await,
         "invalid",
-        "200 assets at most",
+        "at most 200 items",
     );
     // Stopped, all of it gives nothing.
     let stopped = t
