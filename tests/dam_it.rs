@@ -737,7 +737,7 @@ async fn scenario() {
     refused(
         t.k.update(&brand, "AssetCollection", campaigns, obj(json!({"parent": print.to_string()})), None).await,
         "invalid",
-        "inside itself or one of its own",
+        "make a cycle",
     );
     let mut below = print;
     for level in 4..=8 {
