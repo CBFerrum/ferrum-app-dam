@@ -236,8 +236,13 @@ async fn scenario() {
     let catalog = Catalog::from_packages(packages).expect("catalog");
     let mut hooks = HookRegistry::default();
     ferrum_domain::register(&mut hooks);
-    hooks.app("drive", &[], ferrum_app_drive::register);
-    hooks.app("dam", &[], ferrum_app_dam::register);
+    // As the server registers them: each app with the packages it owns, so a call through the gate knows who calls and who answers.
+    let drive_packages: Vec<String> = ferrum_app_drive::packages().unwrap().iter().map(|p| p.name().to_string()).collect();
+    hooks.app("drive", &drive_packages, ferrum_app_drive::register);
+    hooks.own("drive", &drive_packages);
+    let dam_packages: Vec<String> = ferrum_app_dam::packages().unwrap().iter().map(|p| p.name().to_string()).collect();
+    hooks.app("dam", &dam_packages, ferrum_app_dam::register);
+    hooks.own("dam", &dam_packages);
     let k = Kernel::boot(db, catalog, hooks, KernelSettings::default(), None).await.expect("boot");
     k.set_file_store(Arc::new(MemFiles::default()));
     // Drive's announcements reach DAM's sink when the outbox is dispatched, as the server's workers do.
