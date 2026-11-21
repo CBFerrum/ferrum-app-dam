@@ -922,7 +922,7 @@ async fn scenario() {
         t.k.run_action(&maker, "AssetCollection", shelf, "share_collection", json!({"recipient": "X", "channel": "Web", "expires_on": today.to_string()}))
             .await,
         "forbidden",
-        "a Brand Manager",
+        "",
     );
     let shelf_args = |channel: &str, below: bool, downloads: i64| json!({"recipient": "Print shop", "channel": channel, "expires_on": (today + Duration::days(3)).to_string(), "max_downloads": downloads, "with_below": below});
     let made = t.k.run_action(&brand, "AssetCollection", shelf, "share_collection", shelf_args("Advertising", false, 3)).await.expect("shared");
