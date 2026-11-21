@@ -278,10 +278,10 @@ async fn batch(k: &Kernel, ctx: &Ctx) -> Result<usize> {
                                 "file_place": null, "file_people": null, "file_usage_terms": null, "file_licence": null,
                                 "thumbnail": null, "preview": null, "rendition_note": null, "phash": null, "similar_to": null});
         let mut keywords: Vec<String> = Vec::new();
-        if let Some(f) = &drive {
-            if let Some(v) = values.as_object_mut() {
-                v.extend(obj(f.values()));
-            }
+        if let Some(f) = &drive
+            && let Some(v) = values.as_object_mut()
+        {
+            v.extend(obj(f.values()));
         }
         let note = |v: &mut Value, why: String| v["rendition_note"] = json!(why);
         let not_image = (file_type.as_deref() != Some("Image")).then(|| {

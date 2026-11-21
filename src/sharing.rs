@@ -191,7 +191,13 @@ async fn find(ctx: &Ctx, tx: &mut Tx, token: &str, counted: bool, lock: bool) ->
         if counted { "and coalesce(s.downloads, 0) < coalesce(s.max_downloads, $4)" } else { "" },
         if lock { "for update of s" } else { "" }
     );
-    let row: Option<RawShare> = sqlx::query_as(sqlx::AssertSqlSafe(sql.clone())).bind(ctx.tenant).bind(digest(token)).bind(ctx.today()).bind(DOWNLOADS).fetch_optional(&mut **tx).await?;
+    let row: Option<RawShare> = sqlx::query_as(sqlx::AssertSqlSafe(sql.clone()))
+        .bind(ctx.tenant)
+        .bind(digest(token))
+        .bind(ctx.today())
+        .bind(DOWNLOADS)
+        .fetch_optional(&mut **tx)
+        .await?;
     Ok(row.map(|r| ShareRow {
         id: r.0,
         asset: r.1,
@@ -234,7 +240,12 @@ where
         if asset.is_some() { "and a.id = $6" } else { "" },
         now = crate::assets::now_sql("$2"),
     );
-    let q = sqlx::query_as::<_, T>(sqlx::AssertSqlSafe(sql.clone())).bind(ctx.tenant).bind(ctx.today()).bind(sh.channel.clone().unwrap_or_default()).bind(key).bind(path);
+    let q = sqlx::query_as::<_, T>(sqlx::AssertSqlSafe(sql.clone()))
+        .bind(ctx.tenant)
+        .bind(ctx.today())
+        .bind(sh.channel.clone().unwrap_or_default())
+        .bind(key)
+        .bind(path);
     let q = if let Some(a) = asset { q.bind(a) } else { q };
     Ok(q.fetch_all(&mut **tx).await?)
 }

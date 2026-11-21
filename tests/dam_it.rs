@@ -1123,12 +1123,11 @@ async fn scenario() {
     assert!(t.get("MediaAsset", original).await["phash"].as_i64().is_some(), "its hash comes with its thumbnail");
     let noted = t.get("MediaAsset", copy).await;
     assert_eq!(noted["similar_to"].as_str(), Some(original.to_string().as_str()), "a re-saved copy is noted as a look-alike: {noted:?}");
-    let found = t.act(&brand, copy, "find_similar", Value::Null).await.unwrap();
-    assert_eq!(found["assets"][0]["id"].as_str(), Some(original.to_string().as_str()), "{found}");
-    assert!(found["assets"][0]["distance"].as_i64().unwrap() <= 4);
-    assert!(t.act(&maker, copy, "find_similar", Value::Null).await.is_ok());
-    let seen_by_user = t.k.run_action(&brand, "MediaAsset", copy, "find_similar", json!({"distance": 16})).await.unwrap();
-    assert!(seen_by_user["assets"].is_array());
+    let look_alikes = t.act(&brand, copy, "find_similar", Value::Null).await.unwrap();
+    assert_eq!(look_alikes["assets"][0]["id"].as_str(), Some(original.to_string().as_str()), "{look_alikes}");
+    assert!(look_alikes["assets"][0]["distance"].as_i64().unwrap() <= 4);
+    // Only what the caller may read: a Media User sees approved assets only, and these are drafts.
+    assert!(found(user.clone(), "Scene").await.is_empty(), "the pictures are drafts: not for a Media User");
     refused(t.act(&brand, copy, "find_similar", json!({"distance": 17})).await, "invalid", "0 to 16");
     // Assets from before get their hash from the thumbnail they have.
     {

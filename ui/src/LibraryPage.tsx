@@ -192,7 +192,7 @@ export function Library() {
           {mayShare && picked.size > 0 && (
             <div className="flex items-center gap-3">
               <span>{t("{n} selected", { n: picked.size })}</span>
-              <Button variant="primary" disabled={picked.size > MOST_SHARED + 1} title={picked.size > MOST_SHARED + 1 ? t("A link holds 201 assets at most") : undefined} onClick={() => setSharing(true)}>
+              <Button variant="default" disabled={picked.size > MOST_SHARED + 1} title={picked.size > MOST_SHARED + 1 ? t("A link holds 201 assets at most") : undefined} onClick={() => setSharing(true)}>
                 {t("Share selection…")}
               </Button>
               <Button variant="ghost" onClick={() => setPicked(new Set())}>{t("Clear selection")}</Button>
@@ -241,7 +241,7 @@ export function Library() {
             <>
               <p>{t("Shown once: copy it now")}</p>
               <Input readOnly value={link} aria-label={t("The link")} />
-              <Button variant="primary" onClick={() => void navigator.clipboard?.writeText(link)}>{t("Copy")}</Button>
+              <Button variant="default" onClick={() => void navigator.clipboard?.writeText(link)}>{t("Copy")}</Button>
               <Button variant="ghost" onClick={close}>{t("Close")}</Button>
             </>
           ) : (
@@ -260,7 +260,7 @@ export function Library() {
               <Label>{t("Watermark")}<Input name="watermark" maxLength={60} /></Label>
               {share.isError && <p role="alert">{share.error instanceof Error ? share.error.message : t("It failed")}</p>}
               <div className="flex gap-2">
-                <Button type="submit" variant="primary" disabled={share.isPending}>{t("Share")}</Button>
+                <Button type="submit" variant="default" disabled={share.isPending}>{t("Share")}</Button>
                 <Button type="button" variant="ghost" onClick={close}>{t("Cancel")}</Button>
               </div>
             </form>

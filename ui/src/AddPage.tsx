@@ -162,7 +162,7 @@ export function Add() {
         )}
       </section>
       <div className="flex items-center gap-3">
-        <Button variant="primary" disabled={!collection || ids.length === 0 || run.isPending} onClick={() => run.mutate(left.length ? left : ids)}>
+        <Button variant="default" disabled={!collection || ids.length === 0 || run.isPending} onClick={() => run.mutate(left.length ? left : ids)}>
           {t("Add {n} assets", { n: left.length ? left.length : ids.length })}
         </Button>
         {progress && <span role="status">{t("{done} of {n}", progress)}</span>}
