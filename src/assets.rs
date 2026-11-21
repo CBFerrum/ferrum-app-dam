@@ -19,7 +19,12 @@ use uuid::Uuid;
 /// Every door that serves, lists or shares an asset to someone who only uses assets asks this (`servable`, or
 /// `NOW_SQL` where a query decides); only a Brand Manager sees an asset outside it.
 pub(crate) fn usable_now(status: Option<&str>, last_day: Option<NaiveDate>, usable_from: Option<NaiveDate>, today: NaiveDate) -> bool {
-    status == Some("Approved") && last_day.is_none_or(|l| l >= today) && usable_from.is_none_or(|f| f <= today)
+    status == Some("Approved") && within_days(last_day, usable_from, today)
+}
+
+/// Its last day not past and its first day come.
+fn within_days(last_day: Option<NaiveDate>, usable_from: Option<NaiveDate>, today: NaiveDate) -> bool {
+    last_day.is_none_or(|l| l >= today) && usable_from.is_none_or(|f| f <= today)
 }
 
 /// `usable_now` for a query over `e_media_asset a`, as of the date `$today` names.
@@ -31,7 +36,9 @@ pub(crate) fn now_sql(today: &str) -> String {
 /// and days, whatever else they may read of its record.
 pub(crate) fn servable(ctx: &Ctx, doc: &Doc) -> bool {
     let date = |f: &str| s(doc, f).and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
-    decides(ctx) || usable_now(s(doc, "status"), date("usage_expires_on"), date("usable_from"), ctx.today())
+    // What the record's own scope lets the caller read of it (a draft of their own, say) is theirs to be served; this adds
+    // only the rights: not expired or archived, within its days.
+    decides(ctx) || (!matches!(s(doc, "status"), Some("Expired" | "Archived")) && within_days(date("usage_expires_on"), date("usable_from"), ctx.today()))
 }
 
 pub(crate) fn decides(ctx: &Ctx) -> bool {
