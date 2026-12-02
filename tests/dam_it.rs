@@ -183,6 +183,24 @@ async fn preview(k: &Kernel, tenant: Uuid, who: Option<&Ctx>, asset: Uuid) -> Re
     Ok((file.expect("answered with the stored file"), r.content_type, r.headers))
 }
 
+/// `GET w/{usage}` as anyone calls it: the stored file it answers with and its headers.
+async fn web_get(k: &Kernel, tenant: Uuid, usage: &str) -> Result<(Uuid, Vec<(String, String)>), Error> {
+    let site = k.hooks.site("dam").cloned().expect("the web route");
+    let req = SiteRequest {
+        tenant,
+        user: None,
+        method: "GET".into(),
+        path: format!("/w/{usage}"),
+        query: Default::default(),
+        headers: Default::default(),
+        body: vec![],
+        client_ip: "203.0.113.40".into(),
+    };
+    let r = site.handle(k, req).await?;
+    let file = r.headers.iter().find(|(name, _)| name == ferrum_kernel::hooks::STREAM_FILE_HEADER).map(|(_, v)| v.parse().unwrap());
+    Ok((file.expect("answered with the stored file"), r.headers))
+}
+
 struct T {
     k: Arc<Kernel>,
     tenant: Uuid,
@@ -1234,6 +1252,142 @@ async fn scenario() {
     k.run_jobs_once(4).await.unwrap();
     assert_eq!(found(user.clone(), "Old row").await, vec![old_row], "visible once the backfill has run");
     assert!(t.get("MediaAsset", old_row).await["usable_from"].as_str().is_some());
+
+    // ───────────── an asset on the web ─────────────
+    let web_file = upload("web.png", png(92)).await;
+    let web_asset = uid(&t.insert(&maker, "MediaAsset", asset("Web picture", web_file, "Owned", json!({"collection": null}))).await["id"]);
+    assert!(t.act(&brand, web_asset, "publish_web", json!({"placement": "Home"})).await.is_err(), "only an approved asset goes on the web");
+    t.act(&maker, web_asset, "submit_asset", Value::Null).await.unwrap();
+    t.act(&brand, web_asset, "approve_asset", Value::Null).await.unwrap();
+    refused(t.act(&user, web_asset, "publish_web", json!({"placement": "Home"})).await, "forbidden", "");
+    refused(t.act(&brand, web_asset, "publish_web", json!({"placement": "  "})).await, "invalid", "says where it goes");
+    let published = t.act(&brand, web_asset, "publish_web", json!({"placement": "Home page"})).await.expect("published");
+    let usage = published["usage"].as_str().unwrap().to_string();
+    assert_eq!(published["url"], format!("/api/site/brand/dam/w/{usage}"));
+    let rec = t.get("AssetUsage", uid(&published["usage"])).await;
+    assert_eq!((rec["channel"].as_str(), rec["web"].as_bool(), rec["url"].as_str()), (Some("Web"), Some(true), published["url"].as_str()));
+    let again = t.act(&brand, web_asset, "publish_web", json!({"placement": "Home page"})).await.unwrap();
+    assert_eq!(again["usage"], published["usage"], "the same placement gives the usage it has");
+    let other = t.act(&brand, web_asset, "publish_web", json!({"placement": "Press page"})).await.unwrap();
+    assert_ne!(other["usage"], published["usage"], "another placement is another address");
+    // Anyone is served the version approved, for an hour, and each answer is counted for its day.
+    let (served, headers) = web_get(&k, tenant, &usage).await.expect("served");
+    let header = |name: &str| headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone());
+    assert_eq!(header("cache-control").as_deref(), Some("public, max-age=3600"));
+    assert_eq!(header("x-content-type-options").as_deref(), Some("nosniff"));
+    assert_ne!(served, Uuid::nil(), "the stored file");
+    web_get(&k, tenant, &usage).await.expect("served again");
+    let views = || {
+        let k = k.clone();
+        let usage: Uuid = usage.parse().unwrap();
+        async move {
+            let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+            let n: i64 = sqlx::query_scalar("select coalesce(sum(views), 0)::bigint from dam_web_view where tenant_id = $1 and usage_id = $2")
+                .bind(tenant)
+                .bind(usage)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            n
+        }
+    };
+    assert_eq!(views().await, 2, "each answer is counted");
+    // What is not a web usage, or not a usage, is an unknown address; so is a usage whose asset is outside its rights.
+    let plain =
+        t.insert(&user, "AssetUsage", json!({"asset": web_asset.to_string(), "channel": "Internal", "used_on": today.to_string(), "placement": "Deck"})).await;
+    assert!(matches!(web_get(&k, tenant, plain["id"].as_str().unwrap()).await, Err(Error::NotFound(_))), "a usage not on the web");
+    assert!(matches!(web_get(&k, tenant, &Uuid::now_v7().to_string()).await, Err(Error::NotFound(_))));
+    assert!(matches!(web_get(&k, tenant, "not-an-id").await, Err(Error::NotFound(_))));
+    assert_eq!(views().await, 2, "refusals are not views");
+    {
+        let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+        sqlx::query("update e_media_asset set usage_expires_on = $3::date where tenant_id = $1 and id = $2")
+            .bind(tenant)
+            .bind(web_asset)
+            .bind((today - Duration::days(1)).to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    assert!(matches!(web_get(&k, tenant, &usage).await, Err(Error::NotFound(_))), "past its last day the address stops");
+    {
+        let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+        sqlx::query("update e_media_asset set usage_expires_on = null where tenant_id = $1 and id = $2")
+            .bind(tenant)
+            .bind(web_asset)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    web_get(&k, tenant, &usage).await.expect("and again within its rights");
+    t.act(&brand, web_asset, "archive_asset", Value::Null).await.unwrap();
+    assert!(matches!(web_get(&k, tenant, &usage).await, Err(Error::NotFound(_))), "an archived asset is not served");
+    // Deleting the usage stops its address.
+    let second_file = upload("web2.png", png(93)).await;
+    let second = uid(&t.insert(&maker, "MediaAsset", asset("Web picture two", second_file, "Owned", json!({}))).await["id"]);
+    t.act(&maker, second, "submit_asset", Value::Null).await.unwrap();
+    t.act(&brand, second, "approve_asset", Value::Null).await.unwrap();
+    let on = t.act(&brand, second, "publish_web", json!({"placement": "Landing"})).await.unwrap();
+    web_get(&k, tenant, on["usage"].as_str().unwrap()).await.expect("served");
+    t.k.delete(&brand, "AssetUsage", uid(&on["usage"]), None).await.expect("a Brand Manager removes a usage");
+    assert!(matches!(web_get(&k, tenant, on["usage"].as_str().unwrap()).await, Err(Error::NotFound(_))), "a deleted usage stops its address");
+
+    // ───────────── agencies and partners see only what names them ─────────────
+    let agency = |email: &'static str| {
+        let k = k.clone();
+        let admin = t.admin.clone();
+        async move {
+            let id = k.create_user(&admin, email, email, None, &["Brand Partner".to_string()], false).await.expect("user");
+            k.set_user_kind(&admin, id, "portal").await.expect("a portal person");
+            let version = k.token_version(tenant, id).await.expect("token version");
+            k.load_ctx(tenant, id, Some(version), "it".into()).await.expect("ctx")
+        }
+    };
+    let (ann, bea) = (agency("ann@agency.test").await, agency("bea@agency.test").await);
+    let mut shelves = Vec::new();
+    for (name, partner) in [("Ann's shelf", "ann@agency.test"), ("Bea's shelf", "bea@agency.test")] {
+        let c = uid(&t
+            .insert(&brand, "AssetCollection", json!({"collection_name": name, "owner": "brand@brand.test", "partners": [{"email": partner}]}))
+            .await["id"]);
+        let mut made = Vec::new();
+        for (state, fill) in [("Approved", 94u8 + shelves.len() as u8 * 2), ("Draft", 95 + shelves.len() as u8 * 2)] {
+            let file = upload(Box::leak(format!("{name}-{state}.png").into_boxed_str()), png(fill)).await;
+            let a = uid(&t.insert(&maker, "MediaAsset", asset(&format!("{name} {state}"), file, "Owned", json!({"collection": c.to_string()}))).await["id"]);
+            if state == "Approved" {
+                t.act(&maker, a, "submit_asset", Value::Null).await.unwrap();
+                t.act(&brand, a, "approve_asset", Value::Null).await.unwrap();
+            }
+            made.push(a);
+        }
+        shelves.push((c, made));
+    }
+    let titles = |ctx: Ctx, entity: &'static str| {
+        let k = k.clone();
+        async move {
+            let rows = k.list(&ctx, entity, &ListQuery::default()).await.expect("listed").rows;
+            rows.into_iter().map(|r| r["title"].as_str().or(r["collection_name"].as_str()).unwrap_or("").to_string()).collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(titles(ann.clone(), "MediaAsset").await, ["Ann's shelf Approved"], "approved assets of the collections that name her, and no more");
+    assert_eq!(titles(bea.clone(), "MediaAsset").await, ["Bea's shelf Approved"], "two partners are isolated");
+    assert_eq!(titles(ann.clone(), "AssetCollection").await, ["Ann's shelf"]);
+    assert!(t.k.get(&ann, "MediaAsset", shelves[1].1[0], false).await.is_err(), "not another partner's asset by its id");
+    assert!(t.k.get(&ann, "MediaAsset", shelves[0].1[1], false).await.is_err(), "not a draft of her own collection");
+    let seen = t.k.get(&ann, "MediaAsset", shelves[0].1[0], false).await.expect("hers");
+    for hidden in ["rights_contact", "approved_by", "review_note", "file_people"] {
+        assert!(seen.get(hidden).is_none_or(Value::is_null), "a partner is not told {hidden}: {seen:?}");
+    }
+    let shelf_seen = t.k.get(&ann, "AssetCollection", shelves[0].0, false).await.expect("her collection");
+    assert!(
+        shelf_seen.get("owner").is_none_or(Value::is_null) && shelf_seen.get("partners").is_none_or(Value::is_null),
+        "nor who keeps it or who else is a partner: {shelf_seen:?}"
+    );
+    assert!(t.k.update(&ann, "MediaAsset", shelves[0].1[0], obj(json!({"title": "Mine"})), None).await.is_err(), "a partner only reads");
+    // The people who work with assets still see who approved one.
+    assert!(t.k.get(&user, "MediaAsset", shelves[0].1[0], false).await.unwrap()["approved_by"].as_str().is_some(), "a Media User sees who approved it");
+    assert!(t.k.get(&maker, "MediaAsset", shelves[0].1[0], false).await.unwrap()["rights_contact"].as_str().is_some());
 
     // ───────────── the upkeep's day is the workspace's ─────────────
     // No clock is set: the workspace moves to a zone whose day is not UTC's now (Pago Pago before 10:00 UTC, Kiritimati

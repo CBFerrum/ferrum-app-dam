@@ -6,10 +6,11 @@
   title_field: collection_name
   fields:
     - {name: collection_name, type: data, required: true, unique: true, in_list: true}
-    - {name: owner, type: email, in_list: true}
+    - {name: owner, perm_group: staff, type: email, in_list: true}
     - {name: description, type: text}
     - {name: parent, type: link, to: AssetCollection, in_list: true, in_filter: true, description: "The collection it is in; empty at the top"}
     - {name: path, type: data, read_only: true, hidden: true, max_length: 400, description: "The ids from the top collection down to this one, each between slashes"}
+    - {name: partners, perm_group: staff, type: table, of: AssetCollectionPartner, label: Partners, description: "Agencies and partners outside the workspace who may see this collection's approved assets (the Brand Partner role, in the brand portal)"}
   indexes: [[parent]]
   actions:
     - name: add_assets
@@ -57,6 +58,12 @@
         returns: {type: object, properties: {link: {type: string}, works_until: {type: string}, downloads: {type: integer}, note: {type: string}}}
         completion: "A link exists that gives what is approved in the collection, within each asset's rights, until its day; it is in the answer once and only its digest is kept"
   list: {columns: [collection_name, owner, parent], sort: collection_name asc}
+
+- name: AssetCollectionPartner
+  label: Partner
+  kind: child
+  fields:
+    - {name: email, type: email, required: true, in_list: true}
 
 - name: AssetTag
   label: Tag
@@ -113,14 +120,14 @@
     - {name: licensor, type: data, description: "Who licensed it, or whom it credits"}
     - {name: usage_expires_on, type: date, in_list: true, description: "The last day it may be used"}
     - {name: usable_from, type: date, label: Usable From, description: "The first day it may be used, served or shared; empty means today. Before it only a Brand Manager sees or is served it"}
-    - {name: rights_contact, type: email, description: "Who is told before its rights end and when they have; whoever added it, unless changed"}
+    - {name: rights_contact, perm_group: staff, type: email, description: "Who is told before its rights end and when they have; whoever added it, unless changed"}
     - {name: reminded_for, type: date, read_only: true, hidden: true, no_copy: true}
     - {name: territories, type: data, description: "Where it may be used; anywhere when empty"}
     - {name: people_released, type: check, label: Releases Held, description: "Releases are held for anyone who can be recognised in it"}
     - {name: status, type: select, options: [Draft, In Review, Approved, Expired, Archived], default: Draft, read_only: true, no_copy: true, in_list: true, in_filter: true}
-    - {name: approved_by, type: email, read_only: true, no_copy: true}
+    - {name: approved_by, perm_group: staff, type: email, read_only: true, no_copy: true}
     - {name: approved_version, type: int, read_only: true, no_copy: true, description: "The file's version that was approved"}
-    - {name: review_note, type: text, read_only: true, no_copy: true}
+    - {name: review_note, perm_group: staff, type: text, read_only: true, no_copy: true}
     - {name: usages, type: int, read_only: true, no_copy: true, in_list: true}
     - {name: thumbnail, type: attach, read_only: true, no_copy: true, description: "A small picture of it, 320 pixels on its longest side, made from its file"}
     - {name: preview, type: attach, read_only: true, no_copy: true, description: "A picture of it for screens, 1280 pixels on its longest side at most"}
@@ -134,7 +141,7 @@
     - {name: file_caption, type: text, label: Caption In The File, read_only: true, no_copy: true, description: "From its XMP or IPTC"}
     - {name: file_keywords, type: text, label: Keywords In The File, read_only: true, no_copy: true, description: "From its XMP or IPTC, comma-separated; they become its tags when it has none"}
     - {name: file_place, type: data, label: Place Shown In The File, read_only: true, no_copy: true, in_filter: true, description: "From its XMP or IPTC: the place it shows, as IPTC's location fields say. Where it was taken is never kept"}
-    - {name: file_people, type: text, label: People Shown In The File, read_only: true, no_copy: true, description: "From its XMP, comma-separated: it is approved only once their releases are held (Releases Held)"}
+    - {name: file_people, perm_group: staff, type: text, label: People Shown In The File, read_only: true, no_copy: true, description: "From its XMP, comma-separated: it is approved only once their releases are held (Releases Held)"}
     - {name: file_usage_terms, type: text, label: Usage Terms In The File, read_only: true, no_copy: true, description: "From its XMP rights: how it may be used, as its licensor wrote"}
     - {name: file_licence, type: data, label: Licence In The File, read_only: true, no_copy: true, description: "From its XMP rights: its licence's web address"}
     - {name: has_location, type: check, label: Records Where It Was Taken, read_only: true, no_copy: true, in_filter: true, description: "Its file records where it was taken. The place is not kept here: remove it from the file before the file goes out"}
@@ -157,6 +164,16 @@
     - {name: submit_asset, label: Submit for Review, permission: write, condition: "doc.status == 'Draft'", contract: {effect: transactional_action, completion: "The asset is In Review, committed with this receipt", returns: {type: object, properties: {status: {type: string}}}}}
     - {name: approve_asset, label: Approve It, permission: write, condition: "doc.status == 'In Review'", contract: {effect: transactional_action, completion: "The asset is Approved at the file's current version, by this Brand Manager, committed with this receipt; refused while its file names people whose releases are not held", returns: {type: object, properties: {status: {type: string}}}}}
     - {name: reject_asset, label: Send It Back, permission: write, condition: "doc.status == 'In Review'", params: [{name: note, type: text, label: Why, required: true}], contract: {effect: transactional_action, completion: "The asset is back in Draft with the reason kept on it, committed with this receipt", returns: {type: object, properties: {status: {type: string}}}}}
+    - name: publish_web
+      label: Use on the Web
+      permission: write
+      condition: "doc.status == 'Approved'"
+      params:
+        - {name: placement, type: data, label: Where, required: true, description: "The page or site it goes on"}
+      contract:
+        effect: transactional_action
+        completion: "A Web usage of this asset exists for the placement (the one that was there, when the same placement is published again), and its address serves the approved version while the asset stays approved and within its rights, committed with this receipt"
+        returns: {type: object, properties: {url: {type: string}, usage: {type: string}}}
     - {name: archive_asset, label: Archive It, permission: write, condition: "doc.status != 'Archived'", contract: {effect: transactional_action, completion: "The asset is Archived, committed with this receipt; it is no longer used or shared", returns: {type: object, properties: {status: {type: string}}}}}
     - {name: share_asset, label: Share It Outside, permission: write, condition: "doc.status == 'Approved'",
        params: [{name: recipient, type: data, label: For, required: true, description: "Who the link is for: a newspaper, a printer, an agency"},
@@ -183,7 +200,9 @@
     - {name: placement, type: data, in_list: true, description: "The page, campaign or piece it went into"}
     - {name: used_by, type: email, read_only: true, no_copy: true, in_list: true}
     - {name: share, type: link, to: AssetShare, read_only: true, no_copy: true, description: "The shared link it was downloaded through"}
-  indexes: [[share, asset]]
+    - {name: web, type: check, read_only: true, no_copy: true, in_list: true, in_filter: true, label: On The Web, description: "A web address serves the asset's approved version for this usage while the asset stays approved and within its rights"}
+    - {name: url, type: data, read_only: true, no_copy: true, max_length: 500, label: Web Address, description: "The address of the asset for a page to show: deleting this usage stops it"}
+  indexes: [[share, asset], [asset, placement]]
   list: {columns: [asset, channel, used_on, placement, used_by], sort: used_on desc}
 
 - name: AssetShareItem

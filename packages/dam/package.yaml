@@ -21,17 +21,17 @@ roles:
   - name: Brand Manager
     description: Approves assets for use, sends them back or archives them, and sees where they went.
     permissions:
-      - {entity: MediaAsset, read: true, write: true, create: true, export: true}
-      - {entity: AssetCollection, read: true, write: true, create: true}
-      - {entity: AssetUsage, read: true, write: true, create: true, export: true}
+      - {entity: MediaAsset, read: true, write: true, create: true, export: true, read_groups: [staff], write_groups: [staff]}
+      - {entity: AssetCollection, read: true, write: true, create: true, read_groups: [staff], write_groups: [staff]}
+      - {entity: AssetUsage, read: true, write: true, create: true, delete: true, export: true}
       - {entity: AssetShare, read: true, write: true, export: true}
       - {entity: AssetTag, read: true, write: true, create: true, delete: true}
       - {entity: DamSettings, read: true, write: true, create: true}
   - name: Media Contributor
     description: Adds assets from Drive with their rights, submits them, and records where they are used.
     permissions:
-      - {entity: MediaAsset, read: true, write: true, create: true}
-      - {entity: AssetCollection, read: true}
+      - {entity: MediaAsset, read: true, write: true, create: true, read_groups: [staff], write_groups: [staff]}
+      - {entity: AssetCollection, read: true, read_groups: [staff]}
       - {entity: AssetUsage, read: true, create: true}
       - {entity: AssetShare, read: true}
       - {entity: AssetTag, read: true}
@@ -39,11 +39,17 @@ roles:
   - name: Media User
     description: Finds approved assets and records where they are used.
     permissions:
-      - {entity: MediaAsset, read: true, where: {status: Approved, usable_from: {to_today: 0}}}
-      - {entity: AssetCollection, read: true}
+      - {entity: MediaAsset, read: true, where: {status: Approved, usable_from: {to_today: 0}}, read_groups: [staff]}
+      - {entity: AssetCollection, read: true, read_groups: [staff]}
       - {entity: AssetUsage, read: true, create: true, if_owner: true}
       - {entity: AssetTag, read: true}
       - {entity: DamSettings, read: true}
+  - name: Brand Partner
+    description: "An agency or partner outside the workspace, given by an administrator: sees the collections that name their address and the approved assets in them, never who in the workspace keeps or approved them."
+    portal: true
+    permissions:
+      - {entity: AssetCollection, read: true, via: partners.email}
+      - {entity: MediaAsset, read: true, via: collection.partners.email, where: {status: Approved, usable_from: {to_today: 0}}}
 
 # Personal-data requests reach the people Digital Assets names by address: who keeps a collection,
 # approves an asset, uses one and shares one. Erasure takes the address off; the records stay.
@@ -53,6 +59,7 @@ personal_data:
   - {entity: AssetUsage, match: used_by, erase: [used_by]}
   - {entity: AssetShare, match: shared_by, erase: [shared_by]}
   - {entity: MediaAsset, match: rights_contact, erase: [rights_contact]}
+  - {entity: AssetCollection, match: partners.email, erase: [partners]}
 
 # Assets made before the first day existed were usable from the day they were made; the Media User's rule reads the clock
 # against the column, so every row has one. Run per workspace in batches by the upgrade, counted in its report.

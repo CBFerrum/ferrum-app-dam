@@ -262,6 +262,7 @@ impl Site for DamSite {
             ("GET", ["set", token, asset, "thumbnail"]) => thumbnail(k, &req, token, asset).await,
             ("GET", ["set", token, asset]) => download(k, req.tenant, token, Some(asset.parse().map_err(|_| Error::NotFound("link".into()))?)).await,
             ("GET", ["preview", asset]) => crate::preview::preview(k, &req, asset).await,
+            ("GET", ["w", usage]) => crate::web::serve(k, &req, usage).await,
             _ => Err(Error::NotFound(format!("dam endpoint {} {}", req.method, req.path))),
         }
     }

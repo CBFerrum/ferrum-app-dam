@@ -171,6 +171,7 @@ impl DocHook for AssetHook {
             }
             "archive_asset" => json!({"status": "Archived"}),
             "find_similar" => return Ok(Some(similar(hc, doc, params).await?)),
+            "publish_web" => return Ok(Some(crate::web::publish(hc, doc, params).await?)),
             "share_asset" => {
                 if !decides(hc.ctx) {
                     return Err(Error::Forbidden("a Brand Manager shares an asset outside".into()));
