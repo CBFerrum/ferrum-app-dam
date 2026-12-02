@@ -33,6 +33,8 @@ mountApp({
   route: "dam",
   catalogs: { ar: () => import("./locales/ar.json"), hi: () => import("./locales/hi.json") },
   routes: [
+    // What people outside the workspace open, without signing in: one link to a set of assets.
+    { path: "/s/:tenant/:token", errorElement: <RouteError />, lazy: () => import("./Shared").then((m) => ({ Component: m.SharedPage })) },
     {
       path: "/",
       element: (
@@ -44,6 +46,8 @@ mountApp({
       errorElement: <RouteError />,
       children: [
         { index: true, lazy: () => import("./Home").then((m) => ({ Component: m.Home })) },
+        { path: "library", lazy: () => import("./LibraryPage").then((m) => ({ Component: m.Library })) },
+        { path: "add", lazy: () => import("./AddPage").then((m) => ({ Component: m.Add })) },
         { path: "view/:id", lazy: () => import("./View").then((m) => ({ Component: m.View })) },
         { path: "e/:entity", lazy: page("ListView") },
         { path: "e/:entity/:id", lazy: page("FormView") },

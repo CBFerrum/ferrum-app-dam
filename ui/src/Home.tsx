@@ -35,7 +35,7 @@ const LIMIT = 5;
 const day = (v: unknown) => formatValue({ type: "date" }, v);
 
 /** An asset's thumbnail, read with the person's own rights (it is seen by whoever sees the asset). */
-function Thumbnail({ asset }: { asset: Row }) {
+export function Thumbnail({ asset }: { asset: Row }) {
   const url = storedUrl(asset.thumbnail);
   const blob = useQuery({ queryKey: ["dam", "thumbnail", url], enabled: !!url, staleTime: Infinity, queryFn: ({ signal }) => fetchBlob(url!, signal) });
   const [src, setSrc] = useState<string>();
@@ -57,14 +57,28 @@ export function Home() {
   const q = useQuery({
     queryKey: ["dam", "library"],
     queryFn: async () => {
-      const [review, approved] = await Promise.all([rows("MediaAsset", [["status", "eq", "In Review"]]), rows("MediaAsset", [["status", "eq", "Approved"]], { sort: "title asc" })]);
-      return { review, approved };
+      const [review, approved, settings] = await Promise.all([
+        rows("MediaAsset", [["status", "eq", "In Review"]]),
+        rows("MediaAsset", [["status", "eq", "Approved"]], { sort: "title asc" }),
+        // A failed read of the setting falls back to 30 days and does not fail the page.
+        rows("DamSettings", []).catch(() => [] as Row[]),
+      ]);
+      const set = Number(settings[0]?.reminder_days);
+      return { review, approved, days: set > 0 ? set : 30 };
     },
   });
   const create = (
-    <ButtonLink to="/e/MediaAsset/new" variant="primary" icon="plus">
-      {t("New asset")}
-    </ButtonLink>
+    <>
+      <ButtonLink to="/library" variant="default">
+        {t("Browse the library")}
+      </ButtonLink>
+      <ButtonLink to="/add" variant="default" icon="upload">
+        {t("Add from Drive")}
+      </ButtonLink>
+      <ButtonLink to="/e/MediaAsset/new" variant="primary" icon="plus">
+        {t("New asset")}
+      </ButtonLink>
+    </>
   );
   if (q.isPending) return (
     <PageStack>
@@ -78,15 +92,15 @@ export function Home() {
       <LoadFailed error={q.error} onRetry={() => void q.refetch()} />
     </PageStack>
   );
-  const { review, approved } = q.data;
-  const soon = ending(approved, todayIso());
+  const { review, approved, days } = q.data;
+  const soon = ending(approved, todayIso(), days);
   const summary = [review.length && t("{n} waiting for review", { n: review.length }), soon.length && t("{n} rights ending soon", { n: soon.length })].filter(Boolean).join(" · ");
   return (
     <PageStack>
       <PageHead title={t("The library")} description={summary ? isolate(summary) : undefined} actions={create} />
       <QueueGrid>
         {soon.length > 0 && (
-          <Queue title={t("Rights ending in 30 days")} count={soon.length} tone="attention" more={{ to: "/e/MediaAsset", count: soon.length - LIMIT }}>
+          <Queue title={t("Rights ending in {days} days", { days })} count={soon.length} tone="attention" more={{ to: "/e/MediaAsset", count: soon.length - LIMIT }}>
             {soon.slice(0, LIMIT).map((a) => (
               <QueueItem key={a.id} to={`/view/${a.id}`} title={isolate(String(a.title))} meta={t("last day {usage_expires_on}", { usage_expires_on: day(a.usage_expires_on) })} lead={<Thumbnail asset={a} />} />
             ))}

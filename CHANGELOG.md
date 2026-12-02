@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.10.0
+
+Package `dam` 0.1.9. Needs Drive 0.21. New entities and fields: existing assets keep working.
+
+- **DAM asks Drive through the gate.** Drive's facts, spaces and item information are read through operations Drive declares (`uses`), not by SQL. An asset can only be made of a file its maker may open there. Drive's events are heard: a new version of the file sends the asset back to review and a late or repeated event never goes backwards; a deleted file marks the asset.
+- **Rights-ending and expired messages.** Digital Assets Settings holds the days before the last day that the asset's contact and its collection's owner are told (30 unless changed, 0 for none); they are always told when it has expired. Each asset is told of once for the day it ends.
+- **Collections inside collections.** A collection has a parent; a collection is never inside itself, nesting stops at nine levels, and each asset knows the path of its collection so everything below one is found in one filter. Moving a collection moves what is below it.
+- **A vocabulary of tags.** Tags are records with synonyms; a file's keywords that match a tag or one of its synonyms become that tag; renaming a tag renames it on every asset.
+- **Share a collection, or a selection, by one link.** At `/api/site/{workspace}/dam/set/{token}`: a page of what is approved and within its rights, a thumbnail and a download for each asset, each download counted under a lock so two at once never pass the limit, and the first download of an asset through a link recorded once as a use. Editorial-only assets are left out of links for advertising and social. A link holds 201 assets at most when it is a selection.
+- **Bulk add from Drive.** Add up to 200 files to a collection at once with defaults for rights and tags and, for each file, a row of its own (a mapping file read in the Add page). Each file not added says why; a file already an asset is refused unless its row allows it.
+- **Look-alikes.** Each picture's thumbnail gets a small perceptual hash; Find Look-Alikes lists the assets the caller may see that differ in few bits, and a new picture notes the nearest one it looks like. A note, never a refusal.
+- **A first day of use (embargo).** An asset has Usable From; before it only a Brand Manager sees it, and it is not served, shared or used. Older assets appear to Media Users as the upgrade's backfill (`asset_usable_from`) completes.
+- **Previews follow the rights.** The preview route serves only what is approved within its days and from its first day, to the people who may see it; a contributor is still served their own draft.
+- **The library page** at `/dam/library`: search, filters for licence, kind and status that show how many assets each option holds, the tree of collections, tags, sorting, assets that look like another, selecting assets to share by one link, and saved searches (yours, kept in your preferences, or the team's, shared as views of the asset list).
+- **Contacts named by a personal-data request** include an asset's rights contact.
+
+No new dependency. `ui/dist` rebuilt.
+
 ## 0.9.1
 
 Package `dam` 0.1.2.

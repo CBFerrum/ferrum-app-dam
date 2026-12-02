@@ -1,15 +1,21 @@
 package: dam
-version: 0.1.2
+version: 0.1.9
 label: Digital Assets
 description: "Assets kept in Drive with their rights, approved by version, collections, and usage kept within the rights"
 depends: [core, drive]
+
+# Drive's operations Digital Assets calls through the platform's gate (src/drive.rs), at the versions it was built for.
+uses:
+  - {capability: drive.drive_file.facts, version: ">=0.3.2, <0.5"}
+  - {capability: drive.drive_space.list, version: ">=0.3.2, <0.5"}
+  - {capability: drive.drive_space.item_info, version: ">=0.3.2, <0.5"}
 
 modules:
   - name: dam
     label: Digital Assets
     icon: hard-drive
     order: 61
-    items: [MediaAsset, AssetUsage, AssetCollection, AssetShare]
+    items: [MediaAsset, AssetUsage, AssetCollection, AssetShare, AssetTag, DamSettings]
 
 roles:
   - name: Brand Manager
@@ -19,6 +25,8 @@ roles:
       - {entity: AssetCollection, read: true, write: true, create: true}
       - {entity: AssetUsage, read: true, write: true, create: true, export: true}
       - {entity: AssetShare, read: true, write: true, export: true}
+      - {entity: AssetTag, read: true, write: true, create: true, delete: true}
+      - {entity: DamSettings, read: true, write: true, create: true}
   - name: Media Contributor
     description: Adds assets from Drive with their rights, submits them, and records where they are used.
     permissions:
@@ -26,12 +34,16 @@ roles:
       - {entity: AssetCollection, read: true}
       - {entity: AssetUsage, read: true, create: true}
       - {entity: AssetShare, read: true}
+      - {entity: AssetTag, read: true}
+      - {entity: DamSettings, read: true}
   - name: Media User
     description: Finds approved assets and records where they are used.
     permissions:
-      - {entity: MediaAsset, read: true, where: {status: Approved}}
+      - {entity: MediaAsset, read: true, where: {status: Approved, usable_from: {to_today: 0}}}
       - {entity: AssetCollection, read: true}
       - {entity: AssetUsage, read: true, create: true, if_owner: true}
+      - {entity: AssetTag, read: true}
+      - {entity: DamSettings, read: true}
 
 # Personal-data requests reach the people Digital Assets names by address: who keeps a collection,
 # approves an asset, uses one and shares one. Erasure takes the address off; the records stay.
@@ -40,3 +52,29 @@ personal_data:
   - {entity: MediaAsset, match: approved_by, name: file_people, erase: [approved_by]}
   - {entity: AssetUsage, match: used_by, erase: [used_by]}
   - {entity: AssetShare, match: shared_by, erase: [shared_by]}
+  - {entity: MediaAsset, match: rights_contact, erase: [rights_contact]}
+
+# Assets made before the first day existed were usable from the day they were made; the Media User's rule reads the clock
+# against the column, so every row has one. Run per workspace in batches by the upgrade, counted in its report.
+backfills:
+  - {name: asset_usable_from, entity: MediaAsset, needs: "t.usable_from is null", set: "usable_from = t.created_at::date"}
+
+messages:
+  - key: dam.rights_ending
+    label: Rights ending
+    entity: MediaAsset
+    category: operational
+    channels: [email, inapp]
+    languages:
+      en:
+        email: {subject: "Rights end {{ doc.usage_expires_on }}: {{ doc.title }}", body: "<p>{{ doc.title }} may be used until {{ doc.usage_expires_on }}{% if doc.licensor %} (licensed by {{ doc.licensor }}){% endif %}. Renew its rights, or it expires and its shared links stop.</p>"}
+        inapp: {title: "Rights end {{ doc.usage_expires_on }}: {{ doc.title }}", text: "{{ doc.license }}"}
+  - key: dam.rights_expired
+    label: Rights expired
+    entity: MediaAsset
+    category: operational
+    channels: [email, inapp]
+    languages:
+      en:
+        email: {subject: "Expired: {{ doc.title }}", body: "<p>The rights of {{ doc.title }} ended on {{ doc.usage_expires_on }}. It can no longer be used or shared. To use it again, record its new rights and send it for review.</p>"}
+        inapp: {title: "Expired: {{ doc.title }}", text: "{{ doc.usage_expires_on }}"}

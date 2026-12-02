@@ -119,6 +119,33 @@ async fn open(k: &Kernel, tenant: Uuid, link: &str) -> Result<Uuid, Error> {
     Ok(file.expect("answered with the stored file"))
 }
 
+/// A set link's routes as anyone calls them: `path` is what follows `/set/{token}`.
+async fn set_get(k: &Kernel, tenant: Uuid, link: &str, path: &str, query: &str) -> Result<ferrum_kernel::SiteResponse, Error> {
+    let token = link.rsplit('/').next().unwrap_or_default();
+    let site = k.hooks.site("dam").cloned().expect("the shared links' route");
+    let mut q = serde_json::Map::new();
+    if !query.is_empty() {
+        q.insert("offset".into(), json!(query));
+    }
+    let req = SiteRequest {
+        tenant,
+        user: None,
+        method: "GET".into(),
+        path: format!("/set/{token}{path}"),
+        query: q,
+        headers: Default::default(),
+        body: vec![],
+        client_ip: "203.0.113.21".into(),
+    };
+    site.handle(k, req).await
+}
+
+async fn set_titles(k: &Kernel, tenant: Uuid, link: &str) -> Vec<String> {
+    let r = set_get(k, tenant, link, "", "").await.expect("listed");
+    let v: Value = serde_json::from_slice(&r.body).unwrap();
+    v["assets"].as_array().unwrap().iter().map(|a| a["title"].as_str().unwrap().to_string()).collect()
+}
+
 /// A shared link opened by anyone, its answer whole: for a picture it marks, no stored file but the
 /// marked picture itself.
 async fn open_whole(k: &Kernel, tenant: Uuid, link: &str) -> Result<ferrum_kernel::SiteResponse, Error> {
@@ -209,10 +236,20 @@ async fn scenario() {
     let catalog = Catalog::from_packages(packages).expect("catalog");
     let mut hooks = HookRegistry::default();
     ferrum_domain::register(&mut hooks);
-    hooks.app("drive", &[], ferrum_app_drive::register);
-    ferrum_app_dam::register(&mut hooks);
+    // As the server registers them: each app with the packages it owns, so a call through the gate knows who calls and who answers.
+    let drive_packages: Vec<String> = ferrum_app_drive::packages().unwrap().iter().map(|p| p.name().to_string()).collect();
+    hooks.app("drive", &drive_packages, ferrum_app_drive::register);
+    hooks.own("drive", &drive_packages);
+    let dam_packages: Vec<String> = ferrum_app_dam::packages().unwrap().iter().map(|p| p.name().to_string()).collect();
+    hooks.app("dam", &dam_packages, ferrum_app_dam::register);
+    hooks.own("dam", &dam_packages);
     let k = Kernel::boot(db, catalog, hooks, KernelSettings::default(), None).await.expect("boot");
     k.set_file_store(Arc::new(MemFiles::default()));
+    // Drive's announcements reach DAM's sink when the outbox is dispatched, as the server's workers do.
+    let drain = || {
+        let k = k.clone();
+        async move { while k.dispatch_outbox_once().await.unwrap() > 0 {} }
+    };
     ferrum_domain::maintenance(&k).await.expect("partitions");
     let tenant = k
         .create_tenant(NewTenant {
@@ -311,9 +348,17 @@ async fn scenario() {
         "invalid",
         "keeps its file and rights",
     );
-    t.k.update(&maker, "MediaAsset", logo, obj(json!({"tags": "logo brand mark wordmark", "description": "The primary mark on a light ground"})), None)
-        .await
-        .expect("its tags are not its rights");
+    let logo_tag = uid(&t.insert(&brand, "AssetTag", json!({"tag_name": "Logo", "synonyms": "logotype, wordmark"})).await["id"]);
+    let spring_tag = uid(&t.insert(&brand, "AssetTag", json!({"tag_name": "Spring"})).await["id"]);
+    t.k.update(
+        &maker,
+        "MediaAsset",
+        logo,
+        obj(json!({"tag_list": [{"tag": logo_tag.to_string()}], "description": "The primary mark on a light ground"})),
+        None,
+    )
+    .await
+    .expect("its tags are not its rights");
 
     // ───────────── search reads what an asset says; the same file twice ─────────────
     let found = |ctx: Ctx, q: &'static str| {
@@ -340,6 +385,34 @@ async fn scenario() {
     t.act(&brand, dup_b, "archive_asset", Value::Null).await.unwrap();
     t.act(&brand, dup_a, "archive_asset", Value::Null).await.unwrap();
     t.insert(&maker, "MediaAsset", dup_asset("Dup C", json!({}))).await; // both twins are archived: it does not count
+    // A refusal tells only of a twin the caller may read: a role that creates assets and reads only its own (a role limited
+    // to approved ones cannot create: its own new Draft would be outside its scope).
+    let scoped_role: ferrum_meta::PermissionDef =
+        serde_json::from_value(json!({"entity": "MediaAsset", "read": true, "create": true, "if_owner": true})).expect("a rule");
+    t.k.set_role_permission(&t.admin, "Scoped Contributor", &scoped_role).await.expect("the role");
+    let scoped = t.user("scoped@brand.test", &["Scoped Contributor", "Drive User"]).await;
+    t.insert(&scoped, "DriveSpace", json!({})).await;
+    k.run_action(&maker, "DriveSpace", space_id, "share", json!({"item": dup_file, "email": "scoped@brand.test", "permission": "View"})).await.expect("shared");
+    // Dup C (the maker's) is not theirs to read: the file is no news to them, and the save passes.
+    let scoped_copy = t.insert(&scoped, "MediaAsset", dup_asset("Scoped copy", json!({}))).await;
+    assert_eq!(scoped_copy["title"], "Scoped copy");
+
+    // ───────────── an asset only of a file its maker may open ─────────────
+    let other = t.user("other@brand.test", &["Drive User"]).await;
+    let other_space = t.insert(&other, "DriveSpace", json!({})).await;
+    let (other_space_id, other_root) = (uid(&other_space["id"]), other_space["root_folder"].clone());
+    let private_b64 = base64::engine::general_purpose::STANDARD.encode(png(60));
+    let private = uid(&k
+        .run_action(&other, "DriveSpace", other_space_id, "upload", json!({"folder": other_root, "name": "private.png", "content_base64": private_b64}))
+        .await
+        .expect("uploaded")["id"]);
+    refused(t.k.insert(&maker, "MediaAsset", obj(asset("Private", private, "Owned", json!({})))).await, "invalid", "is not a file you can open in Drive");
+    k.run_action(&other, "DriveSpace", other_space_id, "share", json!({"item": private, "email": "maker@brand.test", "permission": "View"}))
+        .await
+        .expect("shared");
+    t.insert(&maker, "MediaAsset", asset("Private", private, "Owned", json!({}))).await;
+    // Their own they may read, so that twin is named.
+    refused(t.k.insert(&scoped, "MediaAsset", obj(dup_asset("Scoped again", json!({})))).await, "invalid", "already in the library as “Scoped copy”");
 
     // ───────────── usage ─────────────
     let usage = |a: Uuid, channel: &str, on: chrono::NaiveDate| json!({"asset": a.to_string(), "channel": channel, "used_on": on.to_string(), "placement": "Home page"});
@@ -410,6 +483,26 @@ async fn scenario() {
     k.run_action(&maker, "DriveSpace", space_id, "upload_version", json!({"file": logo_file, "content_base64": b64})).await.expect("a new logo");
     refused(t.k.insert(&user, "AssetUsage", obj(usage(logo, "Web", today))).await, "invalid", "changed since it was approved");
     assert!(matches!(open(&k, tenant, &before).await, Err(Error::NotFound(_))), "its file changed since it was approved: nothing until it is again");
+    // The event has not been heard: the asset still has the old facts, and nothing was decided on them.
+    let old = t.get("MediaAsset", logo).await;
+    assert_eq!(old["file_version"], 1);
+    drain().await;
+    let heard = t.get("MediaAsset", logo).await;
+    assert_eq!(heard["file_version"], 2, "told of the new version");
+    assert_ne!(heard["sha256"], old["sha256"]);
+    // An event twice, or one that comes late, changes nothing.
+    {
+        let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+        for v in [1, 2] {
+            let payload = json!({"file": logo_file, "version_no": v, "sha256": "f".repeat(64), "size": 1, "content_type": "text/plain", "file_type": "Other"});
+            ferrum_kernel::outbox::enqueue(&mut tx, tenant, "drive.file_changed", Some("DriveFile"), Some(logo_file), payload).await.unwrap();
+        }
+        tx.commit().await.unwrap();
+    }
+    drain().await;
+    let same = t.get("MediaAsset", logo).await;
+    assert_eq!((&same["file_version"], &same["sha256"], &same["size"]), (&heard["file_version"], &heard["sha256"], &heard["size"]), "twice or late: no change");
+    drain().await;
     ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
     let back = t.get("MediaAsset", logo).await;
     assert_eq!(back["status"], "In Review", "back for review once its file changed");
@@ -419,8 +512,44 @@ async fn scenario() {
     let v2 = open(&k, tenant, &before).await.expect("approved again, the link gives the version approved now");
     assert_ne!(v2, v1);
     t.insert(&user, "AssetUsage", usage(logo, "Web", today)).await;
+    drain().await;
     ferrum_app_dam::maintenance_on(&k, tenant, Some(last_day + Duration::days(1))).await.unwrap();
     assert_eq!(t.status(stock).await, "Expired");
+    // Its rights ended: a contributor is not served its picture; a Brand Manager still is.
+    assert!(matches!(preview(&k, tenant, Some(&maker), stock).await, Err(Error::NotFound(_))), "expired: not served to a contributor");
+    preview(&k, tenant, Some(&brand), stock).await.expect("a Brand Manager sees it to renew its rights");
+    // A file deleted for good sends its asset back, and its links give nothing.
+    let gone_file = upload("gone.png", png(61)).await;
+    let gone = uid(&t.insert(&maker, "MediaAsset", asset("Gone", gone_file, "Owned", json!({}))).await["id"]);
+    t.act(&maker, gone, "submit_asset", Value::Null).await.unwrap();
+    t.act(&brand, gone, "approve_asset", Value::Null).await.unwrap();
+    let gone_link =
+        t.act(&brand, gone, "share_asset", share("Gone test", "Web", today + Duration::days(3), None)).await.unwrap()["link"].as_str().unwrap().to_string();
+    open(&k, tenant, &gone_link).await.expect("while its file is there");
+    k.run_action(&maker, "DriveSpace", space_id, "trash", json!({"item": gone_file})).await.expect("trashed");
+    // Drive's link guard refuses to delete a file an asset links to, so the announcement of deletion for good is sent here.
+    assert!(matches!(k.run_action(&maker, "DriveSpace", space_id, "delete_forever", json!({"item": gone_file})).await, Err(Error::Conflict(_))));
+    {
+        let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+        ferrum_kernel::outbox::enqueue(&mut tx, tenant, "drive.files_removed", None, None, json!({"files": [gone_file.to_string()]})).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    drain().await;
+    let g = t.get("MediaAsset", gone).await;
+    assert_eq!(
+        (g["status"].as_str(), g["review_note"].as_str(), g["file_version"].as_i64()),
+        (Some("In Review"), Some("Its file was deleted from Drive"), Some(0))
+    );
+    assert!(matches!(open(&k, tenant, &gone_link).await, Err(Error::NotFound(_))), "no file, no link");
+    // A workspace from before has no file_version yet: the upkeep catches it up and sends nothing back.
+    {
+        let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+        sqlx::query("update e_media_asset set file_version = null where tenant_id = $1 and id = $2").bind(tenant).bind(press).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
+    let caught = t.get("MediaAsset", press).await;
+    assert_eq!((caught["status"].as_str(), caught["file_version"].as_i64()), (Some("Approved"), Some(1)), "caught up, still approved");
     // An asset archived: its links give nothing more.
     let archived_link =
         t.act(&brand, press, "share_asset", share("Archive test", "Web", today + Duration::days(3), None)).await.unwrap()["link"].as_str().unwrap().to_string();
@@ -443,6 +572,7 @@ async fn scenario() {
     let launch = uid(&t.insert(&maker, "MediaAsset", asset("Launch photo", launch_file, "Owned", json!({}))).await["id"]);
     let mark = uid(&t.insert(&maker, "MediaAsset", asset("Mark", mark_file, "Owned", json!({}))).await["id"]);
     let brief = uid(&t.insert(&maker, "MediaAsset", asset("Brief", brief_file, "Owned", json!({}))).await["id"]);
+    drain().await;
     ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
     let p = t.get("MediaAsset", launch).await;
     assert_eq!((p["width"].as_i64(), p["height"].as_i64()), (Some(1200), Some(1600)), "turned as the camera was held");
@@ -464,9 +594,11 @@ async fn scenario() {
     assert!(b["thumbnail"].is_null() && b["rendition_note"].as_str().is_some_and(|n| n.contains("PDF") || n.contains("no pages")), "{b:?}");
     assert_eq!(
         (b["file_title"].as_str(), b["file_credit"].as_str(), b["file_keywords"].as_str(), b["tags"].as_str()),
-        (Some("Spring brief"), Some("Jo Doe"), Some("spring, brief"), Some("spring, brief")),
-        "what its XMP says, its keywords its tags as it had none: {b:?}"
+        (Some("Spring brief"), Some("Jo Doe"), Some("spring, brief"), Some("Spring")),
+        "what its XMP says; only the keyword that is a known tag becomes a tag: {b:?}"
     );
+    let rows = b["tag_list"].as_array().cloned().unwrap_or_default();
+    assert!(rows.len() == 1 && uid(&rows[0]["tag"]) == spring_tag, "one row, Spring: {b:?}");
     let l = t.get("MediaAsset", logo).await;
     assert!(l["rendition_note"].as_str().is_some_and(|n| n.contains("could not be read as an image")), "{l:?}");
     // Renditions are seen by whoever sees the asset.
@@ -500,6 +632,7 @@ async fn scenario() {
     // A new version is looked at again, and the renditions of the one before go.
     let b64 = base64::engine::general_purpose::STANDARD.encode(photo(800, 600, 200));
     k.run_action(&maker, "DriveSpace", space_id, "upload_version", json!({"file": launch_file, "content_base64": b64})).await.expect("a new photo");
+    drain().await;
     ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
     let again = t.get("MediaAsset", launch).await;
     assert_eq!((again["status"].as_str(), again["width"].as_i64(), again["height"].as_i64()), (Some("In Review"), Some(600), Some(800)));
@@ -526,6 +659,7 @@ async fn scenario() {
     // A PDF of one page, 300 by 600 points: its first page drawn makes its renditions.
     let flyer_file = upload("flyer.pdf", one_page_pdf(300, 600)).await;
     let flyer = uid(&t.insert(&maker, "MediaAsset", asset("Flyer", flyer_file, "Owned", json!({}))).await["id"]);
+    drain().await;
     ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
     let d = t.get("MediaAsset", spec).await;
     let (_, ctype, bytes) = t.k.read_file(&t.admin, file_id(&d["thumbnail"])).await.unwrap();
@@ -547,6 +681,7 @@ async fn scenario() {
     team.extend_from_slice(b"\nendstream endobj\ntrailer << >>\n%%EOF\n");
     let team_file = upload("team.pdf", team).await;
     let team = uid(&t.insert(&maker, "MediaAsset", asset("Team", team_file, "Owned", json!({}))).await["id"]);
+    drain().await;
     ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
     let tm = t.get("MediaAsset", team).await;
     assert_eq!(
@@ -593,6 +728,513 @@ async fn scenario() {
     refused(t.k.insert(&user, "AssetUsage", obj(usage(press, "Web", today))).await, "invalid", "not approved for use");
     assert!(matches!(open(&k, tenant, &archived_link).await, Err(Error::NotFound(_))), "archived, its links give nothing");
 
+    // ───────────── collections inside collections, and a vocabulary of tags ─────────────
+    let campaigns = uid(&t.insert(&brand, "AssetCollection", json!({"collection_name": "Campaigns"})).await["id"]);
+    t.k.update(&brand, "AssetCollection", collection, obj(json!({"parent": campaigns.to_string()})), None).await.expect("Launch 2026 sits in Campaigns");
+    let print = uid(&t.insert(&brand, "AssetCollection", json!({"collection_name": "Print", "parent": collection.to_string()})).await["id"]);
+    assert_eq!(t.get("AssetCollection", print).await["path"], format!("/{campaigns}/{collection}/{print}/"), "the ids from the top down");
+    // A cycle and a ninth level are refused.
+    refused(t.k.update(&brand, "AssetCollection", campaigns, obj(json!({"parent": print.to_string()})), None).await, "invalid", "make a cycle");
+    let mut below = print;
+    for level in 4..=8 {
+        below = uid(&t.insert(&brand, "AssetCollection", json!({"collection_name": format!("Level {level}"), "parent": below.to_string()})).await["id"]);
+    }
+    refused(
+        t.k.insert(&brand, "AssetCollection", obj(json!({"collection_name": "Level 9", "parent": below.to_string()}))).await,
+        "invalid",
+        "nest at most 8 deep",
+    );
+    // Everything below a collection is one filter.
+    let print_file = upload("print.png", png(62)).await;
+    let in_print = uid(&t.insert(&maker, "MediaAsset", asset("In print", print_file, "Owned", json!({"collection": print.to_string()}))).await["id"]);
+    let tree = |ctx: Ctx, top: Uuid| {
+        let k = k.clone();
+        async move {
+            let q = ListQuery {
+                filters: ferrum_kernel::query::parse_filters(&json!([["collection_path", "like", format!("%/{top}/%")]])).unwrap(),
+                ..Default::default()
+            };
+            k.list(&ctx, "MediaAsset", &q).await.unwrap().rows.iter().map(|r| uid(&r["id"])).collect::<Vec<_>>()
+        }
+    };
+    let all = tree(brand.clone(), campaigns).await;
+    assert!(all.contains(&logo) && all.contains(&in_print), "the assets of every level below");
+    let theirs = tree(user.clone(), campaigns).await;
+    assert!(theirs.contains(&logo) && !theirs.contains(&in_print), "a Media User sees the approved ones only");
+    // Moving a collection moves what is below it.
+    let archive = uid(&t.insert(&brand, "AssetCollection", json!({"collection_name": "Archive"})).await["id"]);
+    t.k.update(&brand, "AssetCollection", collection, obj(json!({"parent": archive.to_string()})), None).await.expect("moved");
+    assert_eq!(t.get("AssetCollection", print).await["path"], format!("/{archive}/{collection}/{print}/"));
+    assert_eq!(t.get("MediaAsset", in_print).await["collection_path"], format!("/{archive}/{collection}/{print}/"));
+    assert!(!tree(brand.clone(), campaigns).await.contains(&in_print) && tree(brand.clone(), archive).await.contains(&in_print));
+    // A collection with something in it is not deleted.
+    assert!(t.k.delete(&brand, "AssetCollection", print, None).await.is_err(), "it has an asset in it");
+    // Tags: picked, found by a synonym, one spelling, renamed everywhere.
+    refused(t.k.insert(&brand, "AssetTag", obj(json!({"tag_name": "Mark", "synonyms": "Wordmark"}))).await, "invalid", "is already the tag Logo");
+    refused(t.k.insert(&maker, "AssetTag", obj(json!({"tag_name": "Mine"}))).await, "forbidden", "");
+    let tagged: Vec<Uuid> =
+        t.k.list(
+            &brand,
+            "MediaAsset",
+            &ListQuery { filters: ferrum_kernel::query::parse_filters(&json!([["tag_list.tag", "=", logo_tag.to_string()]])).unwrap(), ..Default::default() },
+        )
+        .await
+        .unwrap()
+        .rows
+        .iter()
+        .map(|r| uid(&r["id"]))
+        .collect();
+    assert_eq!(tagged, vec![logo], "filtered by tag");
+    t.k.update(&brand, "AssetTag", logo_tag, obj(json!({"tag_name": "Logomark", "synonyms": "logotype, wordmark, emblem"})), None).await.expect("renamed");
+    assert_eq!(t.get("MediaAsset", logo).await["tags"], "Logomark, logotype, wordmark, emblem", "its text follows the tag");
+    // Old free text becomes tags, once.
+    let free_file = upload("free.png", png(63)).await;
+    let free = uid(&t.insert(&maker, "MediaAsset", asset("Free text", free_file, "Owned", json!({}))).await["id"]);
+    {
+        let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+        sqlx::query("update e_media_asset set tags = 'alpha beta' where tenant_id = $1 and id = $2").bind(tenant).bind(free).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    for _ in 0..2 {
+        ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
+    }
+    let made = t.get("MediaAsset", free).await;
+    assert_eq!(made["tag_list"].as_array().map(Vec::len), Some(2), "two words, two rows, not more after the second run");
+    let vocabulary = t.k.list(&brand, "AssetTag", &ListQuery { search: Some("alpha".into()), ..Default::default() }).await.unwrap().rows;
+    assert_eq!(vocabulary.len(), 1);
+
+    // ───────────── rights ending ─────────────
+    let said = |record: Uuid, template: &'static str| {
+        let k = k.clone();
+        async move {
+            let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+            let n: i64 = sqlx::query_scalar("select count(*) from message_send where tenant_id = $1 and record_id = $2 and template = $3")
+                .bind(tenant)
+                .bind(record)
+                .bind(template)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            n
+        }
+    };
+    let owned = uid(&t.insert(&brand, "AssetCollection", json!({"collection_name": "Owned by brand", "owner": "brand@brand.test"})).await["id"]);
+    let settings = uid(&t.insert(&t.admin, "DamSettings", json!({"reminder_days": 30})).await["id"]);
+    refused(t.k.update(&maker, "DamSettings", settings, obj(json!({"reminder_days": 1})), None).await, "forbidden", "");
+    let licensed_until = |title: &'static str, fill: u8, days: i64| {
+        let (t, maker, brand, asset_json, upload) = (&t, &maker, &brand, asset(title, Uuid::nil(), "Licensed", json!({})), &upload);
+        let last = (today + Duration::days(days)).to_string();
+        let mut v = asset_json;
+        async move {
+            let file = upload(title_file(title), png(fill)).await;
+            v["drive_file"] = json!(file.to_string());
+            v["collection"] = json!(owned.to_string());
+            v["licensor"] = json!("Pics Ltd");
+            v["usage_expires_on"] = json!(last);
+            let a = uid(&t.insert(maker, "MediaAsset", v).await["id"]);
+            t.act(maker, a, "submit_asset", Value::Null).await.unwrap();
+            t.act(brand, a, "approve_asset", Value::Null).await.unwrap();
+            a
+        }
+    };
+    let soon = licensed_until("Soon", 64, 20).await;
+    assert_eq!(t.get("MediaAsset", soon).await["rights_contact"], "maker@brand.test", "whoever adds it is its contact");
+    ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
+    assert_eq!(said(soon, "dam.rights_ending").await, 2, "its contact and its collection's owner");
+    ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
+    assert_eq!(said(soon, "dam.rights_ending").await, 2, "once");
+    // A new last day is reminded again.
+    let moved = (today + Duration::days(25)).to_string();
+    {
+        let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+        sqlx::query("update e_media_asset set usage_expires_on = $3::date where tenant_id = $1 and id = $2")
+            .bind(tenant)
+            .bind(soon)
+            .bind(&moved)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
+    assert_eq!(said(soon, "dam.rights_ending").await, 4, "a new last day, a new reminder");
+    // Outside the window nobody is told; a longer window tells.
+    let later = licensed_until("Later", 65, 40).await;
+    ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
+    assert_eq!(said(later, "dam.rights_ending").await, 0);
+    t.k.update(&t.admin, "DamSettings", settings, obj(json!({"reminder_days": 60})), None).await.unwrap();
+    ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
+    assert_eq!(said(later, "dam.rights_ending").await, 2);
+    // Zero switches the reminder off, not the expiry.
+    t.k.update(&t.admin, "DamSettings", settings, obj(json!({"reminder_days": 0})), None).await.unwrap();
+    let ten = licensed_until("Ten", 66, 10).await;
+    ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
+    assert_eq!(said(ten, "dam.rights_ending").await, 0, "no reminder at 0 days");
+    ferrum_app_dam::maintenance_on(&k, tenant, Some(today + Duration::days(11))).await.unwrap();
+    assert_eq!(t.status(ten).await, "Expired");
+    assert_eq!(said(ten, "dam.rights_expired").await, 2, "told it has expired");
+    ferrum_app_dam::maintenance_on(&k, tenant, Some(today + Duration::days(12))).await.unwrap();
+    assert_eq!(said(ten, "dam.rights_expired").await, 2, "once");
+    // Nobody to tell: marked, and quiet.
+    t.k.update(&t.admin, "DamSettings", settings, obj(json!({"reminder_days": 30})), None).await.unwrap();
+    let lonely = licensed_until("Lonely", 67, 5).await;
+    {
+        let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+        sqlx::query("update e_media_asset set rights_contact = null, collection = null where tenant_id = $1 and id = $2")
+            .bind(tenant)
+            .bind(lonely)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
+    assert_eq!(said(lonely, "dam.rights_ending").await, 0);
+    assert_eq!(t.get("MediaAsset", lonely).await["reminded_for"].as_str(), Some((today + Duration::days(5)).to_string().as_str()), "marked all the same");
+    // Erasure reaches the contact: the manifest declares it.
+    assert!(include_str!("../packages/dam/package.yaml").contains("match: rights_contact"), "personal data declared");
+
+    // ───────────── a collection or a selection shared by one link ─────────────
+    let shelf = uid(&t.insert(&brand, "AssetCollection", json!({"collection_name": "Shelf"})).await["id"]);
+    let inner = uid(&t.insert(&brand, "AssetCollection", json!({"collection_name": "Shelf inside", "parent": shelf.to_string()})).await["id"]);
+    let mut shelved = Vec::new();
+    for (title, fill, coll, license) in [
+        ("Shelf A", 71, shelf, "Owned"),
+        ("Shelf B", 72, shelf, "Owned"),
+        ("Shelf C", 73, inner, "Owned"),
+        ("Shelf Editorial", 74, shelf, "Editorial Only"),
+        ("Shelf Draft", 75, shelf, "Owned"),
+    ] {
+        let f = upload(Box::leak(format!("{title}.png").into_boxed_str()), png(fill)).await;
+        let a = uid(&t.insert(&maker, "MediaAsset", asset(title, f, license, json!({"collection": coll.to_string()}))).await["id"]);
+        if title != "Shelf Draft" {
+            t.act(&maker, a, "submit_asset", Value::Null).await.unwrap();
+            t.act(&brand, a, "approve_asset", Value::Null).await.unwrap();
+        }
+        shelved.push(a);
+    }
+    refused(
+        t.k.run_action(&maker, "AssetCollection", shelf, "share_collection", json!({"recipient": "X", "channel": "Web", "expires_on": today.to_string()}))
+            .await,
+        "forbidden",
+        "",
+    );
+    let shelf_args = |channel: &str, below: bool, downloads: i64| json!({"recipient": "Print shop", "channel": channel, "expires_on": (today + Duration::days(3)).to_string(), "max_downloads": downloads, "with_below": below});
+    let made = t.k.run_action(&brand, "AssetCollection", shelf, "share_collection", shelf_args("Advertising", false, 3)).await.expect("shared");
+    let shelf_link = made["link"].as_str().unwrap().to_string();
+    assert!(shelf_link.contains("/dam/set/"), "{made}");
+    let titles = set_titles(&k, tenant, &shelf_link).await;
+    assert_eq!(titles, ["Shelf A", "Shelf B"], "approved, in its days, not editorial for advertising; not what is inside without with_below");
+    let below =
+        t.k.run_action(&brand, "AssetCollection", shelf, "share_collection", shelf_args("Web", true, 5)).await.unwrap()["link"].as_str().unwrap().to_string();
+    assert_eq!(set_titles(&k, tenant, &below).await, ["Shelf A", "Shelf B", "Shelf C", "Shelf Editorial"], "with what is below, editorial for the web");
+    // A collection that has no path yet gives nothing below it, never everything.
+    let bare = uid(&t.insert(&brand, "AssetCollection", json!({"collection_name": "Pathless"})).await["id"]);
+    {
+        let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+        sqlx::query("update e_asset_collection set path = null where tenant_id = $1 and id = $2").bind(tenant).bind(bare).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    let bare_link =
+        t.k.run_action(&brand, "AssetCollection", bare, "share_collection", shelf_args("Web", true, 5)).await.unwrap()["link"].as_str().unwrap().to_string();
+    assert!(set_titles(&k, tenant, &bare_link).await.is_empty(), "no path, nothing below it");
+    // A download is counted and recorded once; an asset outside the set is not found.
+    let a_id = shelved[0].to_string();
+    let c_id = shelved[2].to_string();
+    set_get(&k, tenant, &shelf_link, &format!("/{a_id}"), "").await.expect("downloaded");
+    set_get(&k, tenant, &shelf_link, &format!("/{a_id}"), "").await.expect("downloaded again");
+    let sh =
+        t.k.list(
+            &brand,
+            "AssetShare",
+            &ListQuery {
+                filters: ferrum_kernel::query::parse_filters(&json!({"collection": shelf.to_string(), "max_downloads": 3})).unwrap(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .rows;
+    assert_eq!(sh[0]["downloads"], 2);
+    let used =
+        t.k.list(&brand, "AssetUsage", &ListQuery { filters: ferrum_kernel::query::parse_filters(&json!({"asset": a_id})).unwrap(), ..Default::default() })
+            .await
+            .unwrap()
+            .rows;
+    assert_eq!(used.iter().filter(|u| !u["share"].is_null()).count(), 1, "one use for the link, however many downloads");
+    assert!(matches!(set_get(&k, tenant, &shelf_link, &format!("/{c_id}"), "").await, Err(Error::NotFound(_))), "another collection's asset");
+    set_get(&k, tenant, &shelf_link, &format!("/{}", shelved[1]), "").await.expect("third download");
+    assert!(matches!(set_get(&k, tenant, &shelf_link, &format!("/{a_id}"), "").await, Err(Error::NotFound(_))), "it stops at its downloads");
+    // Sent back, it leaves the link at once.
+    t.act(&brand, shelved[0], "archive_asset", Value::Null).await.unwrap();
+    assert!(!set_titles(&k, tenant, &below).await.contains(&"Shelf A".to_string()));
+    // A selection is fixed when shared.
+    let one = t
+        .act(
+            &brand,
+            shelved[1],
+            "share_asset",
+            json!({"recipient": "Agency", "channel": "Web", "expires_on": (today + Duration::days(3)).to_string(), "with": [shelved[2].to_string()]}),
+        )
+        .await
+        .expect("a selection");
+    let selection = one["link"].as_str().unwrap().to_string();
+    assert_eq!(set_titles(&k, tenant, &selection).await, ["Shelf B", "Shelf C"]);
+    refused(
+        t.act(
+            &brand,
+            shelved[1],
+            "share_asset",
+            json!({"recipient": "Agency", "channel": "Web", "expires_on": (today + Duration::days(3)).to_string(), "with": [shelved[4].to_string()]}),
+        )
+        .await,
+        "invalid",
+        "is not approved",
+    );
+    let many: Vec<String> = (0..201).map(|_| Uuid::now_v7().to_string()).collect();
+    refused(
+        t.act(
+            &brand,
+            shelved[1],
+            "share_asset",
+            json!({"recipient": "Agency", "channel": "Web", "expires_on": (today + Duration::days(3)).to_string(), "with": many}),
+        )
+        .await,
+        "invalid",
+        "at most 200 items",
+    );
+    // Stopped, all of it gives nothing.
+    let stopped = t
+        .k
+        .list(&brand, "AssetShare", &ListQuery { filters: ferrum_kernel::query::parse_filters(&json!({"recipient": "Agency"})).unwrap(), ..Default::default() })
+        .await
+        .unwrap()
+        .rows;
+    t.k.run_action(&brand, "AssetShare", uid(&stopped[0]["id"]), "revoke_share", Value::Null).await.expect("stopped");
+    assert!(matches!(set_get(&k, tenant, &selection, "", "").await, Err(Error::NotFound(_))));
+    assert!(matches!(set_get(&k, tenant, &selection, &format!("/{}", shelved[1]), "").await, Err(Error::NotFound(_))));
+    // Two downloads at once never pass the limit: both wait on the link's row, held here, and exactly one is counted.
+    let last_one =
+        t.k.run_action(&brand, "AssetCollection", shelf, "share_collection", shelf_args("Web", true, 1)).await.unwrap()["link"].as_str().unwrap().to_string();
+    let hash = {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(last_one.rsplit('/').next().unwrap().as_bytes()))
+    };
+    let mut hold = k.db.tenant_tx(tenant).await.unwrap();
+    sqlx::query("select id from e_asset_share where tenant_id = $1 and token_hash = $2 for update")
+        .bind(tenant)
+        .bind(&hash)
+        .fetch_one(&mut *hold)
+        .await
+        .unwrap();
+    let racers: Vec<_> = (0..2)
+        .map(|_| {
+            let (k, link, target) = (k.clone(), last_one.clone(), shelved[1]);
+            tokio::spawn(async move { set_get(&k, tenant, &link, &format!("/{target}"), "").await.is_ok() })
+        })
+        .collect();
+    loop {
+        let waiting: i64 = sqlx::query_scalar("select count(*) from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()")
+            .fetch_one(&mut *hold)
+            .await
+            .unwrap();
+        if waiting >= 2 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    hold.commit().await.unwrap();
+    let mut won = 0;
+    for r in racers {
+        won += usize::from(r.await.unwrap());
+    }
+    assert_eq!(won, 1, "one download left: exactly one succeeds");
+
+    // ───────────── many assets from Drive files at once ─────────────
+    let bulk = uid(&t.insert(&brand, "AssetCollection", json!({"collection_name": "Bulk"})).await["id"]);
+    let add = |who: Ctx, params: Value| {
+        let k = k.clone();
+        async move { k.run_action(&who, "AssetCollection", bulk, "add_assets", params).await }
+    };
+    let mut bf = Vec::new();
+    for (i, name) in ["bulk1.png", "bulk2.png", "bulk3.png", "bulk4.png", "bulk5.png", "bulk6.png", "bulk7.png"].into_iter().enumerate() {
+        bf.push(upload(name, png(80 + i as u8)).await.to_string());
+    }
+    let done = add(maker.clone(), json!({"files": [bf[0], bf[1], bf[2]], "license": "Owned", "tags": ["Spring"]})).await.expect("added");
+    assert_eq!((done["made"].as_array().unwrap().len(), done["refused"].as_array().unwrap().len()), (3, 0), "{done}");
+    let titles: Vec<&str> = done["made"].as_array().unwrap().iter().map(|m| m["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, ["bulk1", "bulk2", "bulk3"], "titles from the file names");
+    let first = t.get("MediaAsset", uid(&done["made"][0]["asset"])).await;
+    assert_eq!(
+        (first["collection"].as_str(), first["tags"].as_str(), first["license"].as_str()),
+        (Some(bulk.to_string().as_str()), Some("Spring"), Some("Owned"))
+    );
+    // A row says more for its file.
+    let special = add(
+        maker.clone(),
+        json!({"files": [bf[3]], "rows": [{"file": bf[3], "title": "Special", "license": "Licensed", "licensor": "Pics Ltd", "usage_expires_on": (today + Duration::days(90)).to_string()}]}),
+    )
+    .await
+    .unwrap();
+    let s4 = t.get("MediaAsset", uid(&special["made"][0]["asset"])).await;
+    assert_eq!((s4["title"].as_str(), s4["license"].as_str(), s4["licensor"].as_str()), (Some("Special"), Some("Licensed"), Some("Pics Ltd")));
+    // A refused file does not stop the others, and leaves nothing.
+    let mixed = add(maker.clone(), json!({"files": [bf[4], bf[5], bf[6]], "rows": [{"file": bf[5], "license": "Licensed"}]})).await.unwrap();
+    assert_eq!((mixed["made"].as_array().unwrap().len(), mixed["refused"].as_array().unwrap().len()), (2, 1), "{mixed}");
+    assert!(mixed["refused"][0]["why"].as_str().unwrap().contains("licensor"), "the licence rule's words: {mixed}");
+    // A repeat makes nothing twice; a row may allow it.
+    let again = add(maker.clone(), json!({"files": [bf[0], bf[1], bf[2]]})).await.unwrap();
+    assert_eq!((again["made"].as_array().unwrap().len(), again["refused"].as_array().unwrap().len()), (0, 3));
+    assert!(again["refused"][0]["why"].as_str().unwrap().contains("already in the library"), "{again}");
+    let allowed = add(maker.clone(), json!({"files": [bf[0]], "rows": [{"file": bf[0], "allow_duplicate": true}]})).await.unwrap();
+    assert_eq!(allowed["made"].as_array().unwrap().len(), 1, "{allowed}");
+    // Who may, and what is checked first.
+    refused(add(user.clone(), json!({"files": [bf[0]]})).await, "forbidden", "");
+    let hidden = uid(&k
+        .run_action(
+            &other,
+            "DriveSpace",
+            other_space_id,
+            "upload",
+            json!({"folder": other_root, "name": "bulkprivate.png", "content_base64": base64::engine::general_purpose::STANDARD.encode(png(88))}),
+        )
+        .await
+        .unwrap()["id"])
+    .to_string();
+    let theirs = add(maker.clone(), json!({"files": [hidden]})).await.unwrap();
+    assert!(theirs["refused"][0]["why"].as_str().unwrap().contains("you can open in Drive"), "{theirs}");
+    let many: Vec<String> = (0..201).map(|_| Uuid::now_v7().to_string()).collect();
+    refused(add(maker.clone(), json!({"files": many})).await, "invalid", "at most 200 items");
+    refused(add(maker.clone(), json!({"files": [bf[0]], "tags": ["Nonesuch"]})).await, "invalid", "is not a tag");
+    // A backlog of renditions drains in one round.
+    let mut pictures = Vec::new();
+    for i in 0..25u8 {
+        let f = upload(Box::leak(format!("backlog{i}.jpg").into_boxed_str()), photo(64, 48, i)).await;
+        pictures.push(uid(&t.insert(&maker, "MediaAsset", asset(&format!("Backlog {i}"), f, "Owned", json!({}))).await["id"]));
+    }
+    drain().await;
+    ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
+    for a in &pictures {
+        assert!(!t.get("MediaAsset", *a).await["thumbnail"].is_null(), "every one of the 25 has its thumbnail after one round");
+    }
+
+    // ───────────── look-alikes ─────────────
+    let scene = |w: u32, h: u32, quality: u8| {
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(w, h, |x, y| {
+            let (nx, ny) = (f64::from(x) / f64::from(w), f64::from(y) / f64::from(h));
+            let v = (128.0 + 100.0 * (7.0 * nx + 4.0 * ny).sin() * (3.0 * ny).cos()) as u8;
+            image::Rgb([v, v, v])
+        }))
+        .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality))
+        .unwrap();
+        out
+    };
+    let original_file = upload("scene.jpg", scene(1200, 600, 90)).await;
+    let copy_file = upload("scene-small.jpg", scene(640, 320, 60)).await;
+    let original = uid(&t.insert(&maker, "MediaAsset", asset("Scene", original_file, "Owned", json!({}))).await["id"]);
+    let copy = uid(&t.insert(&maker, "MediaAsset", asset("Scene copy", copy_file, "Owned", json!({}))).await["id"]);
+    drain().await;
+    ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
+    assert!(t.get("MediaAsset", original).await["phash"].as_i64().is_some(), "its hash comes with its thumbnail");
+    let noted = t.get("MediaAsset", copy).await;
+    assert_eq!(noted["similar_to"].as_str(), Some(original.to_string().as_str()), "a re-saved copy is noted as a look-alike: {noted:?}");
+    let look_alikes = t.act(&brand, copy, "find_similar", Value::Null).await.unwrap();
+    assert_eq!(look_alikes["assets"][0]["id"].as_str(), Some(original.to_string().as_str()), "{look_alikes}");
+    assert!(look_alikes["assets"][0]["distance"].as_i64().unwrap() <= 4);
+    // Only what the caller may read: a Media User sees approved assets only, and these are drafts.
+    assert!(found(user.clone(), "Scene").await.is_empty(), "the pictures are drafts: not for a Media User");
+    refused(t.act(&brand, copy, "find_similar", json!({"distance": 17})).await, "invalid", "0 to 16");
+    // Assets from before get their hash from the thumbnail they have.
+    {
+        let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+        sqlx::query("update e_media_asset set phash = null where tenant_id = $1 and id = $2").bind(tenant).bind(original).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
+    assert!(t.get("MediaAsset", original).await["phash"].as_i64().is_some(), "caught up");
+
+    // ───────────── an asset embargoed until its first day ─────────────
+    let embargo_file = upload("embargo.png", png(90)).await;
+    let embargoed = uid(&t
+        .insert(&maker, "MediaAsset", asset("Embargoed", embargo_file, "Owned", json!({"usable_from": (today + Duration::days(5)).to_string()})))
+        .await["id"]);
+    t.act(&maker, embargoed, "submit_asset", Value::Null).await.unwrap();
+    t.act(&brand, embargoed, "approve_asset", Value::Null).await.unwrap();
+    let set_from = |days: i64| {
+        let k = k.clone();
+        async move {
+            let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+            sqlx::query("update e_media_asset set usable_from = $3::date where tenant_id = $1 and id = $2")
+                .bind(tenant)
+                .bind(embargoed)
+                .bind((today + Duration::days(days)).to_string())
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+    };
+    assert!(found(user.clone(), "Embargoed").await.is_empty(), "a Media User is not shown it before its day");
+    assert_eq!(found(brand.clone(), "Embargoed").await, vec![embargoed], "a Brand Manager is");
+    assert!(matches!(preview(&k, tenant, Some(&maker), embargoed).await, Err(Error::NotFound(_))), "not served before its day");
+    preview(&k, tenant, Some(&brand), embargoed).await.expect("a Brand Manager is served it");
+    refused(
+        t.act(&brand, embargoed, "share_asset", share("Agency", "Web", today + Duration::days(7), None)).await,
+        "invalid",
+        "before the day the asset may first be used",
+    );
+    set_from(-1).await;
+    assert_eq!(found(user.clone(), "Embargoed").await, vec![embargoed], "after its day a Media User finds it");
+    // A picker lists through the same scope: the same one.
+    let picked = t.k.list(&user, "MediaAsset", &ListQuery { search: Some("Embargoed".into()), ..Default::default() }).await.unwrap().rows;
+    assert_eq!(picked.len(), 1, "offered in a picker after its day");
+    preview(&k, tenant, Some(&maker), embargoed).await.expect("served after its day");
+    let embargo_link =
+        t.act(&brand, embargoed, "share_asset", share("Agency", "Web", today + Duration::days(7), None)).await.unwrap()["link"].as_str().unwrap().to_string();
+    open(&k, tenant, &embargo_link).await.expect("a link works after its day");
+    set_from(5).await;
+    assert!(matches!(open(&k, tenant, &embargo_link).await, Err(Error::NotFound(_))), "before its day a link answers as an expired one does");
+    set_from(-1).await;
+    open(&k, tenant, &embargo_link).await.expect("and again once the day has come");
+    // The same day decides for a collection's link: what is embargoed in it is listed only from its day.
+    let nest = uid(&t.insert(&brand, "AssetCollection", json!({"collection_name": "Embargo shelf"})).await["id"]);
+    {
+        let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+        sqlx::query("update e_media_asset set collection = $3 where tenant_id = $1 and id = $2")
+            .bind(tenant)
+            .bind(embargoed)
+            .bind(nest)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let nest_link =
+        t.k.run_action(&brand, "AssetCollection", nest, "share_collection", shelf_args("Web", false, 5)).await.unwrap()["link"].as_str().unwrap().to_string();
+    assert_eq!(set_titles(&k, tenant, &nest_link).await, ["Embargoed"], "from its day a collection's link lists it");
+    set_from(5).await;
+    assert!(set_titles(&k, tenant, &nest_link).await.is_empty(), "before its day a collection's link does not");
+    set_from(-1).await;
+    // An asset stored with no date, as a row from before the release: out of sight until the release's backfill has run.
+    let old_file = upload("oldrow.png", png(91)).await;
+    let old_row = uid(&t.insert(&maker, "MediaAsset", asset("Old row", old_file, "Owned", json!({}))).await["id"]);
+    t.act(&maker, old_row, "submit_asset", Value::Null).await.unwrap();
+    t.act(&brand, old_row, "approve_asset", Value::Null).await.unwrap();
+    {
+        let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+        sqlx::query("update e_media_asset set usable_from = null where tenant_id = $1 and id = $2").bind(tenant).bind(old_row).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    assert!(found(user.clone(), "Old row").await.is_empty(), "a row with no date is not in the rule's range");
+    // The upgrade's backfill, through the kernel's own function: until it completes, older assets are not in the rule's range.
+    k.rerun_backfill(&t.admin, "dam", "asset_usable_from").await.ok();
+    k.maintenance().await.unwrap();
+    k.run_jobs_once(4).await.unwrap();
+    assert_eq!(found(user.clone(), "Old row").await, vec![old_row], "visible once the backfill has run");
+    assert!(t.get("MediaAsset", old_row).await["usable_from"].as_str().is_some());
+
     // ───────────── the upkeep's day is the workspace's ─────────────
     // No clock is set: the workspace moves to a zone whose day is not UTC's now (Pago Pago before 10:00 UTC, Kiritimati
     // after, as the platform's own suites do). A licence whose last day was yesterday there runs out; one whose last day
@@ -624,6 +1266,15 @@ async fn scenario() {
     tx.commit().await.unwrap();
     ferrum_app_dam::maintenance(&k, tenant).await.unwrap();
     assert_eq!((t.status(licensed[0]).await, t.status(licensed[1]).await), ("Expired".into(), "Approved".into()), "on the workspace's day");
+}
+
+fn title_file(title: &str) -> &'static str {
+    match title {
+        "Soon" => "soon.png",
+        "Later" => "later.png",
+        "Ten" => "ten.png",
+        _ => "lonely.png",
+    }
 }
 
 /// A PDF of one page, `w` by `h` points, filled blue; its cross-reference worked out.

@@ -8,7 +8,83 @@
     - {name: collection_name, type: data, required: true, unique: true, in_list: true}
     - {name: owner, type: email, in_list: true}
     - {name: description, type: text}
-  list: {columns: [collection_name, owner], sort: collection_name asc}
+    - {name: parent, type: link, to: AssetCollection, in_list: true, in_filter: true, description: "The collection it is in; empty at the top"}
+    - {name: path, type: data, read_only: true, hidden: true, max_length: 400, description: "The ids from the top collection down to this one, each between slashes"}
+  indexes: [[parent]]
+  actions:
+    - name: add_assets
+      label: Add Assets From Drive
+      permission: read
+      params:
+        - {name: files, type: list, of: data, max_items: 200, label: Files, required: true, description: "Drive file ids, 200 at most"}
+        - {name: license, type: select, options: [Owned, Licensed, Royalty Free, Creative Commons, Editorial Only], label: Licence}
+        - {name: licensor, type: data, label: Licensor}
+        - {name: usage_expires_on, type: date, label: Last Day}
+        - {name: territories, type: data, label: Territories}
+        - {name: tags, type: list, of: data, max_items: 50, label: Tags, description: "Names of tags (or their synonyms) every asset gets"}
+        - name: rows
+          type: list
+          max_items: 200
+          label: Per File
+          description: "What one file gets instead of the defaults"
+          fields:
+            - {name: file, type: data, label: File, required: true}
+            - {name: title, type: data, label: Title}
+            - {name: license, type: data, label: Licence}
+            - {name: licensor, type: data, label: Licensor}
+            - {name: usage_expires_on, type: date, label: Last Day}
+            - {name: territories, type: data, label: Territories}
+            - {name: tags, type: data, label: Tags, description: "Separated by semicolons"}
+            - {name: description, type: text, label: Description}
+            - {name: allow_duplicate, type: check, label: Allow Duplicate}
+      contract:
+        effect: transactional_action
+        returns: {type: object, properties: {made: {type: array, items: {type: object, properties: {file: {type: string}, asset: {type: string}, title: {type: string}}}},
+                  refused: {type: array, items: {type: object, properties: {file: {type: string}, why: {type: string}}}}}}
+        completion: "One asset in this collection for each file not refused; each refusal says why. Nothing is made twice: a file already an asset is refused as a duplicate unless its row allows it"
+    - name: share_collection
+      label: Share It Outside
+      permission: write
+      params:
+        - {name: recipient, type: data, label: For, required: true}
+        - {name: channel, type: select, options: [Web, Social, Print, Advertising, Email, Internal], label: Used For, required: true}
+        - {name: expires_on, type: date, label: Works Until, required: true}
+        - {name: max_downloads, type: int, label: Downloads Allowed, description: "200 when empty; 5,000 at most"}
+        - {name: watermark, type: data, label: Watermark}
+        - {name: with_below, type: check, label: With What Is Below, description: "Also the collections inside it"}
+      contract:
+        effect: transactional_action
+        returns: {type: object, properties: {link: {type: string}, works_until: {type: string}, downloads: {type: integer}, note: {type: string}}}
+        completion: "A link exists that gives what is approved in the collection, within each asset's rights, until its day; it is in the answer once and only its digest is kept"
+  list: {columns: [collection_name, owner, parent], sort: collection_name asc}
+
+- name: AssetTag
+  label: Tag
+  label_plural: Tags
+  kind: master
+  module: dam
+  title_field: tag_name
+  search_fields: [synonyms]
+  description: "A word assets are found by, in one spelling. Its synonyms find it too."
+  fields:
+    - {name: tag_name, type: data, required: true, unique: true, max_length: 60, in_list: true}
+    - {name: synonyms, type: data, max_length: 400, in_list: true, description: "Other words for it, separated by commas: a file's keywords that match one become this tag"}
+    - {name: description, type: text}
+  list: {columns: [tag_name, synonyms], sort: tag_name asc}
+
+- name: AssetTagRow
+  label: Tag
+  kind: child
+  fields:
+    - {name: tag, type: link, to: AssetTag, required: true, in_list: true}
+
+- name: DamSettings
+  label: Digital Assets Settings
+  kind: settings
+  module: dam
+  description: "When people are told that an asset's rights are ending."
+  fields:
+    - {name: reminder_days, type: int, default: 30, min: 0, max: 365, description: "Days before an approved asset's last day that its contact and its collection's owner are told; 0 = no reminder. They are always told when it has expired"}
 
 - name: MediaAsset
   label: Asset
@@ -17,7 +93,7 @@
   module: dam
   title_field: title
   search_fields: [tags, description, licensor, file_title, file_caption, file_keywords, file_credit, file_people, file_place]
-  indexes: [[sha256]]
+  indexes: [[sha256], [drive_file], [phash]]
   description: A file in Drive with what may be done with it, and what the file says of itself. Approved, it is the version approved that may be used, while its rights last.
   fields:
     - {name: title, type: data, required: true, in_list: true}
@@ -27,12 +103,18 @@
     - {name: content_type, type: data, read_only: true}
     - {name: size, type: int, label: Size (Bytes), read_only: true}
     - {name: sha256, type: data, label: SHA-256, read_only: true}
+    - {name: file_version, type: int, read_only: true, no_copy: true, hidden: true, description: "The file's version as Drive last said it; empty: not asked yet; 0: Drive no longer has the file"}
     - {name: collection, type: link, to: AssetCollection, in_list: true, in_filter: true}
-    - {name: tags, type: data, description: "Words to find it by"}
+    - {name: tags, type: data, read_only: true, hidden: true, max_length: 2000, description: "Its tags and their synonyms as text, kept for search"}
+    - {name: tag_list, type: table, of: AssetTagRow, label: Tags}
+    - {name: collection_path, type: data, read_only: true, hidden: true, max_length: 400, in_filter: true, description: "Its collection's path: filter with like '%/<collection id>/%' for a collection and everything below"}
     - {name: description, type: text}
     - {name: license, type: select, options: [Owned, Licensed, Royalty Free, Creative Commons, Editorial Only], default: Owned, required: true, in_list: true, in_filter: true}
     - {name: licensor, type: data, description: "Who licensed it, or whom it credits"}
     - {name: usage_expires_on, type: date, in_list: true, description: "The last day it may be used"}
+    - {name: usable_from, type: date, label: Usable From, description: "The first day it may be used, served or shared; empty means today. Before it only a Brand Manager sees or is served it"}
+    - {name: rights_contact, type: email, description: "Who is told before its rights end and when they have; whoever added it, unless changed"}
+    - {name: reminded_for, type: date, read_only: true, hidden: true, no_copy: true}
     - {name: territories, type: data, description: "Where it may be used; anywhere when empty"}
     - {name: people_released, type: check, label: Releases Held, description: "Releases are held for anyone who can be recognised in it"}
     - {name: status, type: select, options: [Draft, In Review, Approved, Expired, Archived], default: Draft, read_only: true, no_copy: true, in_list: true, in_filter: true}
@@ -56,9 +138,22 @@
     - {name: file_usage_terms, type: text, label: Usage Terms In The File, read_only: true, no_copy: true, description: "From its XMP rights: how it may be used, as its licensor wrote"}
     - {name: file_licence, type: data, label: Licence In The File, read_only: true, no_copy: true, description: "From its XMP rights: its licence's web address"}
     - {name: has_location, type: check, label: Records Where It Was Taken, read_only: true, no_copy: true, in_filter: true, description: "Its file records where it was taken. The place is not kept here: remove it from the file before the file goes out"}
+    - {name: phash, type: int, read_only: true, hidden: true, no_copy: true, description: "A 64-bit hash of how its thumbnail looks; pictures that look alike differ in few bits"}
+    - {name: similar_to, type: link, to: MediaAsset, read_only: true, no_copy: true, in_filter: true, label: Looks Like, description: "The asset whose picture was nearly the same when this one's thumbnail was made, if there was one: a note, not a rule"}
     - {name: rendition_note, type: data, read_only: true, no_copy: true, description: "Why it has no renditions"}
     - {name: renditions_of, type: data, read_only: true, no_copy: true, hidden: true, description: "The digest of the file its renditions and facts were made from"}
   actions:
+    - name: find_similar
+      label: Find Look-Alikes
+      permission: read
+      read_only: true
+      params:
+        - {name: distance, type: int, label: How Different, description: "0 to 16 differing bits of 64; 8 when empty. 0 to 4 is the same picture re-saved or resized"}
+      contract:
+        effect: query
+        returns: {type: object, properties: {assets: {type: array, items: {type: object, properties: {id: {type: string, format: uuid},
+                  title: {type: string}, status: {type: string}, distance: {type: integer}}}}}}
+        completion: "The assets the caller may see whose pictures differ from this one's in at most that many bits, nearest first, 50 at most"
     - {name: submit_asset, label: Submit for Review, permission: write, condition: "doc.status == 'Draft'", contract: {effect: transactional_action, completion: "The asset is In Review, committed with this receipt", returns: {type: object, properties: {status: {type: string}}}}}
     - {name: approve_asset, label: Approve It, permission: write, condition: "doc.status == 'In Review'", contract: {effect: transactional_action, completion: "The asset is Approved at the file's current version, by this Brand Manager, committed with this receipt; refused while its file names people whose releases are not held", returns: {type: object, properties: {status: {type: string}}}}}
     - {name: reject_asset, label: Send It Back, permission: write, condition: "doc.status == 'In Review'", params: [{name: note, type: text, label: Why, required: true}], contract: {effect: transactional_action, completion: "The asset is back in Draft with the reason kept on it, committed with this receipt", returns: {type: object, properties: {status: {type: string}}}}}
@@ -68,7 +163,8 @@
                 {name: channel, type: select, options: [Web, Social, Print, Advertising, Email, Internal], label: Used For, required: true},
                 {name: expires_on, type: date, label: Works Until, required: true},
                 {name: max_downloads, type: int, label: Downloads Allowed, description: "20 when empty"},
-                {name: watermark, type: data, label: Watermark, description: "Words drawn across a picture it downloads, such as Preview or the name it is for; none when empty. Other files go as they are"}],
+                {name: watermark, type: data, label: Watermark, description: "Words drawn across a picture it downloads, such as Preview or the name it is for; none when empty. Other files go as they are"},
+                {name: with, type: list, of: link, to: MediaAsset, max_items: 200, label: Together With, description: "Other approved assets: one link gives them all"}],
        contract: {effect: transactional_action, completion: "A link for the recipient exists, works until the day given and for the downloads allowed, and the use is recorded on the asset, committed with this receipt; the link is in this answer once and only its digest is kept",
                   returns: {type: object, properties: {link: {type: string}, works_until: {type: string}, downloads: {type: integer}, note: {type: string}}}}}
   list: {columns: [title, kind, collection, license, usage_expires_on, status, usages], sort: created_at desc}
@@ -86,7 +182,15 @@
     - {name: used_on, type: date, required: true, in_list: true}
     - {name: placement, type: data, in_list: true, description: "The page, campaign or piece it went into"}
     - {name: used_by, type: email, read_only: true, no_copy: true, in_list: true}
+    - {name: share, type: link, to: AssetShare, read_only: true, no_copy: true, description: "The shared link it was downloaded through"}
+  indexes: [[share, asset]]
   list: {columns: [asset, channel, used_on, placement, used_by], sort: used_on desc}
+
+- name: AssetShareItem
+  label: Shared Asset
+  kind: child
+  fields:
+    - {name: asset, type: link, to: MediaAsset, required: true, in_list: true}
 
 - name: AssetShare
   label: Shared Link
@@ -96,7 +200,10 @@
   title_field: recipient
   description: An approved asset handed outside the workspace by a link, shown once when it is made. It works until its day, for its downloads, and while the asset stays approved; it gives the version approved.
   fields:
-    - {name: asset, type: link, to: MediaAsset, required: true, read_only: true, in_list: true, in_filter: true}
+    - {name: asset, type: link, to: MediaAsset, read_only: true, in_list: true, in_filter: true}
+    - {name: collection, type: link, to: AssetCollection, read_only: true, in_list: true, in_filter: true}
+    - {name: with_below, type: check, read_only: true, label: With What Is Below}
+    - {name: items, type: table, of: AssetShareItem, read_only: true, label: Assets}
     - {name: recipient, type: data, required: true, read_only: true, in_list: true, label: For}
     - {name: channel, type: select, options: [Web, Social, Print, Advertising, Email, Internal], read_only: true, in_list: true, label: Used For}
     - {name: expires_on, type: date, required: true, read_only: true, in_list: true, label: Works Until}
