@@ -2,6 +2,7 @@
   label: Collection
   label_plural: Collections
   kind: master
+  agent: {money: false, decides: [partners], sends: false}
   module: dam
   title_field: collection_name
   fields:
@@ -40,6 +41,7 @@
             - {name: allow_duplicate, type: check, label: Allow Duplicate}
       contract:
         effect: transactional_action
+        agent: {money: false, destructive: false, decides: false}
         returns: {type: object, properties: {made: {type: array, items: {type: object, properties: {file: {type: string}, asset: {type: string}, title: {type: string}}}},
                   refused: {type: array, items: {type: object, properties: {file: {type: string}, why: {type: string}}}}}}
         completion: "One asset in this collection for each file not refused; each refusal says why. Nothing is made twice: a file already an asset is refused as a duplicate unless its row allows it"
@@ -55,6 +57,7 @@
         - {name: with_below, type: check, label: With What Is Below, description: "Also the collections inside it"}
       contract:
         effect: transactional_action
+        agent: {money: false, destructive: false, decides: true}
         returns: {type: object, properties: {link: {type: string}, works_until: {type: string}, downloads: {type: integer}, note: {type: string}}}
         completion: "A link exists that gives what is approved in the collection, within each asset's rights, until its day; it is in the answer once and only its digest is kept"
   list: {columns: [collection_name, owner, parent], sort: collection_name asc}
@@ -69,6 +72,7 @@
   label: Tag
   label_plural: Tags
   kind: master
+  agent: {money: false, decides: false, sends: false}
   module: dam
   title_field: tag_name
   search_fields: [synonyms]
@@ -88,6 +92,7 @@
 - name: DamSettings
   label: Digital Assets Settings
   kind: settings
+  agent: {money: false, decides: false, sends: false}
   module: dam
   description: "When people are told that an asset's rights are ending."
   fields:
@@ -97,6 +102,7 @@
   label: Asset
   label_plural: Assets
   kind: master
+  agent: {money: false, decides: [license, licensor, usage_expires_on, usable_from, territories, people_released], sends: false}
   module: dam
   title_field: title
   search_fields: [tags, description, licensor, file_title, file_caption, file_keywords, file_credit, file_people, file_place]
@@ -161,9 +167,9 @@
         returns: {type: object, properties: {assets: {type: array, items: {type: object, properties: {id: {type: string, format: uuid},
                   title: {type: string}, status: {type: string}, distance: {type: integer}}}}}}
         completion: "The assets the caller may see whose pictures differ from this one's in at most that many bits, nearest first, 50 at most"
-    - {name: submit_asset, label: Submit for Review, permission: write, condition: "doc.status == 'Draft'", contract: {effect: transactional_action, completion: "The asset is In Review, committed with this receipt", returns: {type: object, properties: {status: {type: string}}}}}
-    - {name: approve_asset, label: Approve It, permission: write, condition: "doc.status == 'In Review'", contract: {effect: transactional_action, completion: "The asset is Approved at the file's current version, by this Brand Manager, committed with this receipt; refused while its file names people whose releases are not held", returns: {type: object, properties: {status: {type: string}}}}}
-    - {name: reject_asset, label: Send It Back, permission: write, condition: "doc.status == 'In Review'", params: [{name: note, type: text, label: Why, required: true}], contract: {effect: transactional_action, completion: "The asset is back in Draft with the reason kept on it, committed with this receipt", returns: {type: object, properties: {status: {type: string}}}}}
+    - {name: submit_asset, label: Submit for Review, permission: write, condition: "doc.status == 'Draft'", contract: {effect: transactional_action, agent: {money: false, destructive: false, decides: false}, completion: "The asset is In Review, committed with this receipt", returns: {type: object, properties: {status: {type: string}}}}}
+    - {name: approve_asset, label: Approve It, permission: write, condition: "doc.status == 'In Review'", contract: {effect: transactional_action, agent: {money: false, destructive: false, decides: true}, completion: "The asset is Approved at the file's current version, by this Brand Manager, committed with this receipt; refused while its file names people whose releases are not held", returns: {type: object, properties: {status: {type: string}}}}}
+    - {name: reject_asset, label: Send It Back, permission: write, condition: "doc.status == 'In Review'", params: [{name: note, type: text, label: Why, required: true}], contract: {effect: transactional_action, agent: {money: false, destructive: false, decides: true}, completion: "The asset is back in Draft with the reason kept on it, committed with this receipt", returns: {type: object, properties: {status: {type: string}}}}}
     - name: publish_web
       label: Use on the Web
       permission: write
@@ -172,9 +178,10 @@
         - {name: placement, type: data, label: Where, required: true, description: "The page or site it goes on"}
       contract:
         effect: transactional_action
+        agent: {money: false, destructive: false, decides: true}
         completion: "A Web usage of this asset exists for the placement (the one that was there, when the same placement is published again), and its address serves the approved version while the asset stays approved and within its rights, committed with this receipt"
         returns: {type: object, properties: {url: {type: string}, usage: {type: string}}}
-    - {name: archive_asset, label: Archive It, permission: write, condition: "doc.status != 'Archived'", contract: {effect: transactional_action, completion: "The asset is Archived, committed with this receipt; it is no longer used or shared", returns: {type: object, properties: {status: {type: string}}}}}
+    - {name: archive_asset, label: Archive It, permission: write, condition: "doc.status != 'Archived'", contract: {effect: transactional_action, agent: {money: false, destructive: true, decides: false}, completion: "The asset is Archived, committed with this receipt; it is no longer used or shared", returns: {type: object, properties: {status: {type: string}}}}}
     - {name: share_asset, label: Share It Outside, permission: write, condition: "doc.status == 'Approved'",
        params: [{name: recipient, type: data, label: For, required: true, description: "Who the link is for: a newspaper, a printer, an agency"},
                 {name: channel, type: select, options: [Web, Social, Print, Advertising, Email, Internal], label: Used For, required: true},
@@ -182,7 +189,7 @@
                 {name: max_downloads, type: int, label: Downloads Allowed, description: "20 when empty"},
                 {name: watermark, type: data, label: Watermark, description: "Words drawn across a picture it downloads, such as Preview or the name it is for; none when empty. Other files go as they are"},
                 {name: with, type: list, of: link, to: MediaAsset, max_items: 200, label: Together With, description: "Other approved assets: one link gives them all"}],
-       contract: {effect: transactional_action, completion: "A link for the recipient exists, works until the day given and for the downloads allowed, and the use is recorded on the asset, committed with this receipt; the link is in this answer once and only its digest is kept",
+       contract: {effect: transactional_action, agent: {money: false, destructive: false, decides: true}, completion: "A link for the recipient exists, works until the day given and for the downloads allowed, and the use is recorded on the asset, committed with this receipt; the link is in this answer once and only its digest is kept",
                   returns: {type: object, properties: {link: {type: string}, works_until: {type: string}, downloads: {type: integer}, note: {type: string}}}}}
   list: {columns: [title, kind, collection, license, usage_expires_on, status, usages], sort: created_at desc}
 
@@ -190,6 +197,7 @@
   label: Asset Usage
   label_plural: Asset Usages
   kind: master
+  agent: {money: false, decides: false, sends: false}
   module: dam
   title_field: asset
   description: Where an asset was used, within what it may be used for.
@@ -215,6 +223,7 @@
   label: Shared Link
   label_plural: Shared Links
   kind: master
+  agent: {money: false, decides: false, sends: false}
   module: dam
   title_field: recipient
   description: An approved asset handed outside the workspace by a link, shown once when it is made. It works until its day, for its downloads, and while the asset stays approved; it gives the version approved.
@@ -235,6 +244,6 @@
     - {name: token_hash, type: data, read_only: true, no_copy: true, hidden: true}
   actions:
     - {name: revoke_share, label: Stop It, permission: write, condition: "!doc.revoked",
-       contract: {effect: transactional_action, completion: "The link no longer opens anything, committed with this receipt; stopping it again changes nothing",
+       contract: {effect: transactional_action, agent: {money: false, destructive: true, decides: false}, completion: "The link no longer opens anything, committed with this receipt; stopping it again changes nothing",
                   returns: {type: object, properties: {revoked: {type: boolean}}}}}
   list: {columns: [asset, recipient, expires_on, downloads, revoked], sort: created_at desc}
