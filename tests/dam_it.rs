@@ -1324,6 +1324,13 @@ async fn scenario() {
     web_get(&k, tenant, &usage).await.expect("and again within its rights");
     t.act(&brand, web_asset, "archive_asset", Value::Null).await.unwrap();
     assert!(matches!(web_get(&k, tenant, &usage).await, Err(Error::NotFound(_))), "an archived asset is not served");
+    // A file a page cannot show safely is not served at an address, whatever its asset's rights.
+    let text_file = upload("notes.txt", b"plain words".to_vec()).await;
+    let text = uid(&t.insert(&maker, "MediaAsset", asset("Notes", text_file, "Owned", json!({}))).await["id"]);
+    t.act(&maker, text, "submit_asset", Value::Null).await.unwrap();
+    t.act(&brand, text, "approve_asset", Value::Null).await.unwrap();
+    let on_text = t.act(&brand, text, "publish_web", json!({"placement": "Notes page"})).await.unwrap();
+    assert!(matches!(web_get(&k, tenant, on_text["usage"].as_str().unwrap()).await, Err(Error::NotFound(_))), "only kinds a page shows by itself");
     // Deleting the usage stops its address.
     let second_file = upload("web2.png", png(93)).await;
     let second = uid(&t.insert(&maker, "MediaAsset", asset("Web picture two", second_file, "Owned", json!({}))).await["id"]);
