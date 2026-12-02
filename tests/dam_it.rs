@@ -1095,7 +1095,7 @@ async fn scenario() {
     let theirs = add(maker.clone(), json!({"files": [hidden]})).await.unwrap();
     assert!(theirs["refused"][0]["why"].as_str().unwrap().contains("you can open in Drive"), "{theirs}");
     let many: Vec<String> = (0..201).map(|_| Uuid::now_v7().to_string()).collect();
-    refused(add(maker.clone(), json!({"files": many})).await, "invalid", "at a time");
+    refused(add(maker.clone(), json!({"files": many})).await, "invalid", "at most 200 items");
     refused(add(maker.clone(), json!({"files": [bf[0]], "tags": ["Nonesuch"]})).await, "invalid", "is not a tag");
     // A backlog of renditions drains in one round.
     let mut pictures = Vec::new();
