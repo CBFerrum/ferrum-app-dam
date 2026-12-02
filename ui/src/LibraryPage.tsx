@@ -9,6 +9,7 @@ import { ButtonLink, EmptyState, LoadFailed, PageHead, PageStack, useShellTitle 
 import { Button, Input, Label, Skeleton } from "@ferrum/kit/primitives";
 import { countRequest, filtersOf, KINDS, LICENSES, MOST_SHARED, parseQuery, shareRequest, STATUSES, toSearch, tree, empty, type Facet, type Folder, type Node, type Query } from "./library";
 import { Thumbnail, type Row } from "./Home";
+import { SavedSearches } from "./SavedSearches";
 
 const FIELDS = "id,title,kind,license,status,usage_expires_on,thumbnail,has_location";
 const PAGE = 60;
@@ -181,6 +182,7 @@ export function Library() {
               </select>
             </Label>
           </form>
+          <SavedSearches q={q} open={(s) => { setSimilar(null); setParams(s, { replace: true }); }} />
         </details>
         <section className="flex-1" aria-label={t("Results")}>
           {similar && (

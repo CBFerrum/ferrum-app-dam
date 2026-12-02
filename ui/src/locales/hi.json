@@ -91,5 +91,22 @@
   "Watermark": "वॉटरमार्क",
   "Share": "साझा करें",
   "Cancel": "रद्द करें",
-  "Browse the library": "पुस्तकालय देखें"
+  "Browse the library": "पुस्तकालय देखें",
+  "Delete": "हटाएँ",
+  "Delete {name}": "{name} हटाएँ",
+  "Mine": "मेरी",
+  "None saved yet.": "अभी कोई सहेजी नहीं गई।",
+  "None shared yet.": "अभी कोई साझा नहीं की गई।",
+  "Page not found": "पेज नहीं मिला",
+  "Save this search": "यह खोज सहेजें",
+  "Save this search as": "इस खोज को इस नाम से सहेजें",
+  "Saved searches": "सहेजी गई खोजें",
+  "Saved searches could not be loaded.": "सहेजी गई खोजें लोड नहीं हो सकीं।",
+  "Share selection": "चयन साझा करें",
+  "Share with the team": "टीम के साथ साझा करें",
+  "Stop sharing": "साझा करना बंद करें",
+  "Stop sharing {name}": "{name} को साझा करना बंद करें",
+  "The team's": "टीम की",
+  "Thirty searches are saved: delete one first.": "तीस खोजें सहेजी जा चुकी हैं: पहले एक हटाएँ।",
+  "You may not share searches with the team.": "आप खोजों को टीम के साथ साझा नहीं कर सकते।"
 }

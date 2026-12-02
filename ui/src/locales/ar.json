@@ -91,5 +91,22 @@
   "Watermark": "علامة مائية",
   "Share": "مشاركة",
   "Cancel": "إلغاء",
-  "Browse the library": "تصفح المكتبة"
+  "Browse the library": "تصفح المكتبة",
+  "Delete": "حذف",
+  "Delete {name}": "حذف {name}",
+  "Mine": "عمليات بحثي",
+  "None saved yet.": "لا شيء محفوظ بعد.",
+  "None shared yet.": "لا شيء مشترك بعد.",
+  "Page not found": "الصفحة غير موجودة",
+  "Save this search": "حفظ هذا البحث",
+  "Save this search as": "حفظ هذا البحث باسم",
+  "Saved searches": "عمليات البحث المحفوظة",
+  "Saved searches could not be loaded.": "تعذّر تحميل عمليات البحث المحفوظة.",
+  "Share selection": "مشاركة التحديد",
+  "Share with the team": "المشاركة مع الفريق",
+  "Stop sharing": "إيقاف المشاركة",
+  "Stop sharing {name}": "إيقاف مشاركة {name}",
+  "The team's": "عمليات بحث الفريق",
+  "Thirty searches are saved: delete one first.": "تم حفظ ثلاثين عملية بحث: احذف واحدة أولاً.",
+  "You may not share searches with the team.": "لا يجوز لك مشاركة عمليات البحث مع الفريق."
 }

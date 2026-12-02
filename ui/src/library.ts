@@ -110,3 +110,48 @@ export function shareRequest(ids: string[], terms: Record<string, unknown>): { p
   const [first, ...rest] = ids;
   return { path: `/api/v1/MediaAsset/${first}/actions/share_asset`, body: { ...terms, with: rest } };
 }
+
+export const MOST_SAVED = 30;
+export const PREF_SCOPE = "dam:library";
+
+export interface Saved {
+  name: string;
+  query: string;
+}
+export interface Team extends Saved {
+  id: string;
+  can_change: boolean;
+  version: number;
+}
+
+const named = (n: unknown): n is string => typeof n === "string" && n.trim() !== "" && n.length <= 80;
+
+/** My saved searches in the preferences document: whole entries only, each query cleaned the way a URL's is. */
+export function mineOf(prefs: unknown): Saved[] {
+  const list = (prefs as Record<string, { value?: { searches?: unknown } }> | null)?.[PREF_SCOPE]?.value?.searches;
+  if (!Array.isArray(list)) return [];
+  const out: Saved[] = [];
+  for (const s of list as { name?: unknown; query?: unknown }[]) {
+    if (named(s?.name) && typeof s.query === "string" && out.length < MOST_SAVED) out.push({ name: s.name.trim(), query: toSearch(parseQuery(s.query)) });
+  }
+  return out;
+}
+
+/** The list with one saved under a name (the same name is replaced); null when the list is full. */
+export function withSaved(list: Saved[], name: string, search: string): Saved[] | null {
+  const n = name.trim();
+  if (!named(n)) return null;
+  const rest = list.filter((s) => s.name !== n);
+  if (rest.length >= MOST_SAVED) return null;
+  return [...rest, { name: n, query: search }].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** The team's searches: only the shared views that are library searches. */
+export function teamOf(views: unknown): Team[] {
+  const out: Team[] = [];
+  for (const v of ((views as { views?: unknown[] } | null)?.views ?? []) as { id?: string; name?: string; value?: unknown; can_change?: boolean; version?: number }[]) {
+    const query = viewSearch(v.value);
+    if (query !== null && typeof v.id === "string" && named(v.name)) out.push({ id: v.id, name: v.name, query, can_change: v.can_change === true, version: v.version ?? 1 });
+  }
+  return out;
+}

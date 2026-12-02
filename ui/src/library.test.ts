@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ending, storedUrl } from "./Home";
-import { countRequest, filtersOf, parseQuery, shareRequest, toSearch, tree, viewSearch } from "./library";
+import { countRequest, filtersOf, MOST_SAVED, mineOf, parseQuery, shareRequest, teamOf, toSearch, tree, viewSearch, withSaved } from "./library";
 import { player, previewUrl } from "./View";
 
 describe("the library", () => {
@@ -74,5 +74,23 @@ describe("the library's query", () => {
     const r = shareRequest(["a", "b", "c"], { recipient: "X" });
     expect(r.path).toBe("/api/v1/MediaAsset/a/actions/share_asset");
     expect(r.body).toEqual({ recipient: "X", with: ["b", "c"] });
+  });
+  it("reads my saved searches whole, and cleaned like a URL", () => {
+    const prefs = { "dam:library": { value: { searches: [{ name: "Logos", query: "q=logo&evil=1&kind=Nope" }, { name: "", query: "q=x" }, { query: "q=y" }, "junk"] } } };
+    expect(mineOf(prefs)).toEqual([{ name: "Logos", query: "q=logo" }]);
+    expect(mineOf({})).toEqual([]);
+    expect(mineOf(null)).toEqual([]);
+  });
+  it("keeps at most thirty, replaces a name saved again, and refuses a nameless one", () => {
+    const full = Array.from({ length: MOST_SAVED }, (_, i) => ({ name: `s${String(i).padStart(2, "0")}`, query: "q=a" }));
+    expect(withSaved(full, "new", "q=b")).toBeNull();
+    expect(withSaved(full, "s03", "q=b")!.find((s) => s.name === "s03")!.query).toBe("q=b");
+    expect(withSaved(full, "s03", "q=b")).toHaveLength(MOST_SAVED);
+    expect(withSaved([], "  ", "q=b")).toBeNull();
+    expect(withSaved([{ name: "b", query: "" }], " a ", "q=x")!.map((s) => s.name)).toEqual(["a", "b"]);
+  });
+  it("lists only the team's views that are library searches, as the page would run them", () => {
+    const views = { views: [{ id: "1", name: "Owned", value: { dam_library: "license=Owned&x=1" }, can_change: true, version: 2 }, { id: "2", name: "A list", value: { filters: [] } }] };
+    expect(teamOf(views)).toEqual([{ id: "1", name: "Owned", query: "license=Owned", can_change: true, version: 2 }]);
   });
 });
