@@ -1198,6 +1198,25 @@ async fn scenario() {
     assert!(matches!(open(&k, tenant, &embargo_link).await, Err(Error::NotFound(_))), "before its day a link answers as an expired one does");
     set_from(-1).await;
     open(&k, tenant, &embargo_link).await.expect("and again once the day has come");
+    // The same day decides for a collection's link: what is embargoed in it is listed only from its day.
+    let nest = uid(&t.insert(&brand, "AssetCollection", json!({"collection_name": "Embargo shelf"})).await["id"]);
+    {
+        let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+        sqlx::query("update e_media_asset set collection = $3 where tenant_id = $1 and id = $2")
+            .bind(tenant)
+            .bind(embargoed)
+            .bind(nest)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let nest_link =
+        t.k.run_action(&brand, "AssetCollection", nest, "share_collection", shelf_args("Web", false, 5)).await.unwrap()["link"].as_str().unwrap().to_string();
+    assert_eq!(set_titles(&k, tenant, &nest_link).await, ["Embargoed"], "from its day a collection's link lists it");
+    set_from(5).await;
+    assert!(set_titles(&k, tenant, &nest_link).await.is_empty(), "before its day a collection's link does not");
+    set_from(-1).await;
     // An asset stored with no date, as a row from before the release: out of sight until the release's backfill has run.
     let old_file = upload("oldrow.png", png(91)).await;
     let old_row = uid(&t.insert(&maker, "MediaAsset", asset("Old row", old_file, "Owned", json!({}))).await["id"]);
