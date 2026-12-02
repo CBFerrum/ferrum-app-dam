@@ -7,7 +7,7 @@
 
 <br>
 
-[![Version](https://img.shields.io/badge/version-0.9.1-c2410c?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.10.0-c2410c?style=flat-square)](CHANGELOG.md)
 [![Licence: AGPL-3.0](https://img.shields.io/badge/licence-AGPL--3.0-blue?style=flat-square)](LICENSE)
 [![Ferrum platform](https://img.shields.io/badge/runs%20on-Ferrum-2f5bea?style=flat-square)](https://github.com/CBFerrum/Ferrum)
 ![Rust](https://img.shields.io/badge/Rust-server-b7410e?style=flat-square&logo=rust)
@@ -39,10 +39,10 @@ rights, previews, file metadata, collections, usage records and outside sharing 
 
 | | |
 |---|---|
-| **Version** | 0.9.1 (package `dam` 0.1.2) |
+| **Version** | 0.10.0 (package `dam` 0.1.9) |
 | **Kind** | Its own interface at `/dam/` (home, library with thumbnails, an asset seen whole) plus Ferrum's standard lists and forms for every record |
-| **What it adds** | 4 entities, 3 roles, 1 menu with 4 entries, 1 create shortcut, 1 assistant guide; no reports or print formats yet |
-| **Depends on** | Ferrum platform `>=0.4.0, <0.5`; Ferrum Drive `>=0.12` (installing Digital Assets installs Drive) |
+| **What it adds** | 6 entities (and 2 child tables), 3 roles, 1 menu with 4 entries, 1 create shortcut, 1 assistant guide; no reports or print formats yet |
+| **Depends on** | Ferrum platform `>=0.4.0, <0.5`; Ferrum Drive `>=0.21` (installing Digital Assets installs Drive) |
 | **Works with** | Drive (the files), the platform's personal-data requests |
 | **Languages** | English, Arabic, Hindi |
 | **Tests** | 12 Rust tests against a real PostgreSQL and a Drive; interface checks in CI |
@@ -103,7 +103,10 @@ rights, previews, file metadata, collections, usage records and outside sharing 
 
 - **An asset is a Drive file with its rights.** Title, the Drive file, kind, content type, size and SHA-256 (read from the file), description, tags, collection.
 - **Five statuses.** Draft, In Review, Approved, Expired, Archived.
-- **Collections.** An Asset Collection has a name, an owner and a description, and groups assets for a campaign or a team.
+- **Collections, inside collections.** An Asset Collection has a name, an owner, a description and a parent. It is never inside itself, nesting stops at nine levels, and moving one moves what is below it. Everything below a collection is found with one filter.
+- **A vocabulary of tags.** A tag is a record with synonyms; a file's keywords that match a tag or a synonym become that tag, and renaming a tag renames it on every asset.
+- **Add many from Drive.** Up to 200 files at once into a collection, with defaults for rights and tags and a row of their own for each file (the Add page reads a mapping file). A file that is not added says why; an exact copy is refused unless its row allows it.
+- **Look-alikes.** Each picture gets a small hash of how it looks. Find Look-Alikes lists what the caller may see that differs in few bits, nearest first, and a new picture notes the nearest it looks like. A note, never a refusal.
 - **Who sees what.** A Media User sees approved assets only and their own usages. A Media Contributor adds assets, submits them and records usages. A Brand Manager decides, shares and sees everything.
 
 ### ⚖️ Rights
@@ -114,6 +117,8 @@ rights, previews, file metadata, collections, usage records and outside sharing 
 - **Editorial only.** Flagged, and never used for advertising or social.
 - **Releases held.** An asset whose file names the people it shows cannot be approved until their releases are held.
 - **Expiry.** Past its last day, an approved asset expires. Home lists approved assets whose rights end within 30 days.
+- **Told in time.** Its contact and its collection's owner are messaged before the last day (30 days unless Digital Assets Settings says otherwise, 0 for none), once for the day it ends, and again when it has expired.
+- **A first day of use.** Usable From keeps an asset from being seen by Media Users, served, shared or used before that day; a Brand Manager sees it all along.
 
 ### ✅ Approval and usage
 
@@ -135,6 +140,12 @@ rights, previews, file metadata, collections, usage records and outside sharing 
 - **Location is never kept.** Where a photo was taken is not stored; the asset only says the file records it, and the library marks such photos, so the place can be removed before the file goes out.
 - **Read as text, never run,** and made again for each new version.
 
+### 🔎 The library
+
+- **One page to find assets** at `/dam/library`: search, licence, kind and status with the number of assets each option holds, the tree of collections (with what is inside), tags and sorting. Its state is the address, so a search can be sent.
+- **Saved searches.** Yours, kept in your preferences (30 at most), and the team's, shared as views of the asset list.
+- **Share a selection.** Someone who may share ticks assets and shares them by one link; the link is shown once.
+
 ### 👁️ Seen whole
 
 - **A page for each asset** at `/dam/view/{asset}`: a video or sound plays, a PDF reads and a picture shows, from the file as it stands, with its licence, usage and sharing beside it.
@@ -146,6 +157,7 @@ rights, previews, file metadata, collections, usage records and outside sharing 
 - **Link shown once.** At `/api/site/{workspace}/dam/s/{token}`; only the token's digest is kept. The share is recorded as a usage.
 - **It works only while** it is not stopped, its day has not passed, its downloads last (counted under a lock, so two at once never pass them), and the asset stays approved with that version. Otherwise it answers as an unknown link does.
 - **Stop It** ends a link.
+- **A whole collection, or a selection, by one link.** At `/api/site/{workspace}/dam/set/{token}` a page lists what is approved and within its rights (with what is below the collection when asked), with a thumbnail and a download for each asset. A link made of a selection holds 201 assets at most. Editorial-only assets are left out of links for advertising and social. The first download of an asset through a link is recorded once as a use.
 - **Watermark.** A link may carry words (60 letters at most, such as Preview or the recipient's name) drawn across a picture it hands out, on a slant over the whole of it. A picture shared so never goes out unmarked, and one that cannot be read is refused. Its EXIF, including where it was taken, goes no further. Other files go as they are.
 
 ### 🏠 The library home
@@ -242,31 +254,34 @@ Compared with Bynder, Adobe Experience Manager Assets, Canto, Brandfolder and, a
 | Full-text search, saved searches and facets | 🟡 [2] | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Share an asset by link with an end date | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Watermark on shared pictures | ✅ | ✅ | ✅ | ✅ | 🟡 | ✅ |
-| Share a whole collection or a lightbox | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Share a whole collection or a lightbox | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Brand portal for agencies and partners | ❌ | ✅ | ✅ | ✅ | ✅ | 🟡 |
 | Download in a chosen size or format | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Crops, focal points, on-the-fly transforms | ❌ | ✅ | ✅ | 🟡 | 🟡 | 🟡 |
-| Bulk upload with metadata mapping | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Bulk upload with metadata mapping | 🟡 [bulk] | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Duplicate detection | 🟡 [dup] | ✅ | ✅ | ✅ | 🟡 | ✅ |
-| AI tagging and similar-image search | ❌ | ✅ | ✅ | ✅ | ✅ | 🟡 |
+| AI tagging and similar-image search | 🟡 [sim] | ✅ | ✅ | ✅ | ✅ | 🟡 |
 | Brand guidelines hub | ❌ | ✅ | 🟡 | 🟡 | ✅ | ❌ |
 | Plugins for Adobe, Figma, Canva, Office | ❌ | ✅ | ✅ | ✅ | ✅ | 🟡 |
 | Usage counted where an asset is embedded | 🟡 [3] | ✅ | ✅ | ✅ | ✅ | 🟡 |
-| Rights-expiry reminders by mail | 🟡 [4] | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Analytics on views and downloads | 🟡 [5] | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Rights-expiry reminders by mail | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Analytics on views and downloads | 🟡 [4] | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Files live in the same system as documents and mail | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Self-hosted, open source | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ |
 | No per-seat or per-storage licence fee from the vendor | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ |
 
 Notes. 🟡 for a leader means a higher plan, an add-on, a workflow you configure, or only part of the feature.
 
-1. Tags are one free-text field and a collection is one flat link; extra fields can be added in Studio.
-2. Filters on the main fields, including file facts; the search reads an asset's title, tags, description, licensor and what its file says (title, caption, keywords, creator, people, place). No saved facets, no counts, no search page and no text inside files yet.
+1. Collections nest and tags are a vocabulary with synonyms; field sets by asset type are not built (extra fields can be added in Studio).
+2. The library page searches an asset's title, tags, description, licensor and what its file says (title, caption, keywords, creator, people, place), with counts for licence, kind and status, and saved searches. No counts for collections or tags, and no text inside files or OCR yet.
 
 [dup]: An exact copy of a file already in the library is refused, naming the asset (to someone who may read it), unless Allow Duplicate is ticked. A courtesy, not a key: two saves in the same second may both pass. Re-saved or resized copies are not found yet.
+[bulk]: Files already in Drive are added up to 200 at a time with defaults and a row of their own for each; there is no upload of a zip and no bulk edit.
+
+[sim]: Pictures that look alike are found by a perceptual hash and noted; there is no automatic tagging.
+
 3. A usage is recorded by a person (or a connected tool), not counted from where an asset is embedded.
-4. Home lists rights ending within 30 days. A scheduled automation in Studio can mail an owner; nothing mails by default.
-5. A share counts its downloads; recorded usages are counted. There is no report of views, downloads or unused assets yet.
+4. A share counts its downloads; recorded usages are counted. There is no report of views, downloads or unused assets yet.
 
 ### 🏆 Where Ferrum Digital Assets stands out
 
@@ -278,10 +293,10 @@ Notes. 🟡 for a leader means a higher plan, an add-on, a workflow you configur
 
 ### 🚧 Where the leaders are still ahead
 
-- **A full brand library:** categories, controlled vocabularies, saved searches, bulk upload, duplicate detection, collection sharing and brand portals.
+- **A full brand library:** field sets by asset type, bulk edit, duplicates that were re-saved or resized beyond the look-alike note, and brand portals.
 - **Media processing:** download presets by size and format, crops, transforms, and video frames, transcodes and subtitles.
 - **Connected work:** plugins for creative tools, and usage counted where an asset is embedded.
-- **AI:** auto-tagging and similar-image search.
+- **AI:** auto-tagging.
 - **Analytics** on views, downloads and unused assets.
 
 > [!NOTE]
@@ -291,6 +306,7 @@ Notes. 🟡 for a leader means a higher plan, an add-on, a workflow you configur
 
 ### ✅ Recently shipped
 
+- [x] **0.10.0**: Collections inside collections, a vocabulary of tags, one link for a collection or a selection, bulk add from Drive, look-alikes, a first day of use, rights-ending messages, the library page with counts and saved searches; Drive is asked through its operations.
 - [x] **0.9.1**: Search reads tags, description, licensor and what a file says; the same file twice is refused unless allowed.
 - [x] **0.9.0**: Upkeep runs one workspace at a time, on whichever replica is free.
 - [x] **0.8.11** — A licence runs out on the workspace's day, not UTC's.
@@ -306,14 +322,12 @@ Notes. 🟡 for a leader means a higher plan, an add-on, a workflow you configur
 
 **Library**
 - [ ] Download or share in a chosen size and format (presets for web, print, social).
-- [ ] Bulk upload with metadata mapping, bulk edit and bulk download as a zip.
-- [ ] Share a whole collection or a lightbox by one link.
+- [ ] Bulk edit and bulk download as a zip.
 - [x] Duplicate warning using the stored SHA-256 (exact copies).
 - [ ] Hierarchical categories and custom field sets by asset type.
 
 **Connected use**
 - [ ] Pick assets from Social, Campaigns, Docs and Slides, and record the usage there automatically (a post or email cannot use an expired or editorial-only asset).
-- [ ] A rights-expiry reminder mailed before the last day, by default.
 
 **Insight**
 - [ ] A report of downloads, usages and unused assets.
@@ -322,11 +336,11 @@ Notes. 🟡 for a leader means a higher plan, an add-on, a workflow you configur
 
 - [ ] A video frame still, transcodes and subtitles (needs an external video tool).
 - [ ] Crops, focal points and on-the-fly transforms.
-- [ ] Full-text search, saved searches and facets; OCR.
+- [ ] Text inside files, and OCR.
 - [ ] A brand guidelines hub: logos, colours, fonts, do and don't pages.
 - [ ] A brand portal for agencies and partners.
 - [ ] Several approval steps, and approvers per collection.
-- [ ] AI tagging and similar-image search.
+- [ ] AI tagging.
 - [ ] Plugins for Adobe, Figma and Canva.
 - [ ] EXIF beyond the basics (exposure, lens) and PLUS licensing fields.
 - [ ] Renditions for images over 40 megapixels or 50 MB.
@@ -402,7 +416,7 @@ docs/             provenance of the libraries it uses, and screenshots
 
 ## 📜 Changelog
 
-Every version is in [CHANGELOG.md](CHANGELOG.md). The latest is **0.9.1**.
+Every version is in [CHANGELOG.md](CHANGELOG.md). The latest is **0.10.0**.
 
 ## 🤝 Contributing
 
