@@ -130,5 +130,12 @@
   "Width (Pixels)": "العرض (بكسل)",
   "Words drawn across a picture it downloads, such as Preview or the name it is for; none when empty. Other files go as they are": "كلمات تُرسم على صورة ينزّلها، مثل «معاينة» أو الاسم المخصص له؛ ولا شيء عند الفراغ. والملفات الأخرى تذهب كما هي",
   "Words to find it by": "كلمات للعثور عليه",
-  "Works Until": "يعمل حتى"
+  "Works Until": "يعمل حتى",
+  "Partner": "شريك",
+  "Partners": "الشركاء",
+  "Use on the Web": "استخدام على الويب",
+  "On The Web": "على الويب",
+  "Web Address": "عنوان الويب",
+  "Where": "أين",
+  "Brand Partner": "شريك العلامة"
 }

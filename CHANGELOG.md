@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.0
+
+Package `dam` 0.1.10. A new table (`dam_web_view`) and new entities and fields; existing assets keep working. Needs the platform's portal roles (S4-P4).
+
+- **An asset on the web.** Use on the Web (`publish_web`) records a Web usage for a placement and gives its address, `/api/site/{workspace}/dam/w/{usage}`. The address serves the version approved to anyone while the asset stays approved and within its days (kept an hour by caches, so an ended right stops showing within it), only for kinds a page shows by itself (never a page or an SVG), and counts each answer for its day. Publishing the same placement again gives the same usage. Deleting the usage stops its address; a Brand Manager may now delete usages.
+- **Partners.** A collection lists the addresses of agencies and partners. The new Brand Partner role (portal, given by an administrator) sees the collections that name its holder and the approved assets in them, and no other; the people in the workspace who keep or approved an asset, its rights contact, the review note and the people its file shows are in a permission group (`staff`) the role does not read, and the other roles do. A data request by a partner's address finds and clears it from collections.
+
 ## 0.10.0
 
 Package `dam` 0.1.9. Needs Drive 0.21. New entities and fields: existing assets keep working.

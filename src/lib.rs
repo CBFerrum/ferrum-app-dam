@@ -8,6 +8,7 @@
 //! * `renditions`: a thumbnail and a preview of each image, and what its file says of it (its size,
 //!   when it was taken, the camera, the creator and copyright it names, whether it records where),
 //!   made again for each new version.
+//! * `web`: an asset's usage on the web, with an address that serves the version approved and counts its views.
 //! * `sharing`: approved assets handed outside by links shown once, each a usage, giving the
 //!   version approved while the link and the asset allow.
 //!
@@ -24,6 +25,7 @@ mod renditions;
 mod sharing;
 mod tags;
 mod watermark;
+mod web;
 
 use chrono::NaiveDate;
 use ferrum_domain::reports::ReportSource;
@@ -97,6 +99,7 @@ mod tests {
             ("drive.rs", include_str!("drive.rs")),
             ("tags.rs", include_str!("tags.rs")),
             ("bulk.rs", include_str!("bulk.rs")),
+            ("web.rs", include_str!("web.rs")),
         ] {
             assert!(!source.contains("e_drive_"), "{name} reads a table of Drive's: ask Drive through the gate");
         }
