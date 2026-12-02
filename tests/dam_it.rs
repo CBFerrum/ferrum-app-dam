@@ -929,6 +929,16 @@ async fn scenario() {
     let below =
         t.k.run_action(&brand, "AssetCollection", shelf, "share_collection", shelf_args("Web", true, 5)).await.unwrap()["link"].as_str().unwrap().to_string();
     assert_eq!(set_titles(&k, tenant, &below).await, ["Shelf A", "Shelf B", "Shelf C", "Shelf Editorial"], "with what is below, editorial for the web");
+    // A collection that has no path yet gives nothing below it, never everything.
+    let bare = uid(&t.insert(&brand, "AssetCollection", json!({"collection_name": "Pathless"})).await["id"]);
+    {
+        let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+        sqlx::query("update e_asset_collection set path = null where tenant_id = $1 and id = $2").bind(tenant).bind(bare).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    let bare_link =
+        t.k.run_action(&brand, "AssetCollection", bare, "share_collection", shelf_args("Web", true, 5)).await.unwrap()["link"].as_str().unwrap().to_string();
+    assert!(set_titles(&k, tenant, &bare_link).await.is_empty(), "no path, nothing below it");
     // A download is counted and recorded once; an asset outside the set is not found.
     let a_id = shelved[0].to_string();
     let c_id = shelved[2].to_string();
