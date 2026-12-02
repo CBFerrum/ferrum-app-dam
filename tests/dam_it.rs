@@ -1367,7 +1367,7 @@ async fn scenario() {
         let k = k.clone();
         async move {
             let rows = k.list(&ctx, entity, &ListQuery::default()).await.expect("listed").rows;
-            rows.into_iter().map(|r| r["title"].as_str().or(r["collection_name"].as_str()).unwrap_or("").to_string()).collect::<Vec<_>>()
+            rows.into_iter().map(|r| r.get("title").or(r.get("collection_name")).and_then(Value::as_str).unwrap_or("").to_string()).collect::<Vec<_>>()
         }
     };
     assert_eq!(titles(ann.clone(), "MediaAsset").await, ["Ann's shelf Approved"], "approved assets of the collections that name her, and no more");
