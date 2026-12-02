@@ -7,7 +7,7 @@
 
 <br>
 
-[![Version](https://img.shields.io/badge/version-0.10.0-c2410c?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.11.0-c2410c?style=flat-square)](CHANGELOG.md)
 [![Licence: AGPL-3.0](https://img.shields.io/badge/licence-AGPL--3.0-blue?style=flat-square)](LICENSE)
 [![Ferrum platform](https://img.shields.io/badge/runs%20on-Ferrum-2f5bea?style=flat-square)](https://github.com/CBFerrum/Ferrum)
 ![Rust](https://img.shields.io/badge/Rust-server-b7410e?style=flat-square&logo=rust)
@@ -39,7 +39,7 @@ rights, previews, file metadata, collections, usage records and outside sharing 
 
 | | |
 |---|---|
-| **Version** | 0.10.0 (package `dam` 0.1.9) |
+| **Version** | 0.11.0 (package `dam` 0.1.10) |
 | **Kind** | Its own interface at `/dam/` (home, library with thumbnails, an asset seen whole) plus Ferrum's standard lists and forms for every record |
 | **What it adds** | 6 entities (and 2 child tables), 3 roles, 1 menu with 6 entries, 1 create shortcut, 1 assistant guide; no reports or print formats yet |
 | **Depends on** | Ferrum platform `>=0.4.0, <0.5`; Ferrum Drive `>=0.21` (installing Digital Assets installs Drive) |
@@ -145,6 +145,11 @@ rights, previews, file metadata, collections, usage records and outside sharing 
 - **One page to find assets** at `/dam/library`: search, licence, kind and status with the number of assets each option holds, the tree of collections (with what is inside), tags and sorting. Its state is the address, so a search can be sent.
 - **Saved searches.** Yours, kept in your preferences (30 at most), and the team's, shared as views of the asset list.
 - **Share a selection.** Someone who may share ticks assets and shares them by one link; the link is shown once.
+
+### 🌐 On the web, and with partners
+
+- **Use on the Web.** An approved asset gets a web address for a placement (a page, a site): `/api/site/{workspace}/dam/w/{usage}`. It serves the version approved to anyone while the asset stays approved and within its days, for pictures, video, sound and PDFs only, never a page or an SVG. Each answer is counted for the day. Deleting the usage stops the address.
+- **Agencies and partners.** A collection names the addresses of its partners. The Brand Partner role, given by an administrator to a person outside, reads those collections and their approved assets and nothing else, and never sees who in the workspace keeps or approved them.
 
 ### 👁️ Seen whole
 
@@ -255,7 +260,7 @@ Compared with Bynder, Adobe Experience Manager Assets, Canto, Brandfolder and, a
 | Share an asset by link with an end date | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Watermark on shared pictures | ✅ | ✅ | ✅ | ✅ | 🟡 | ✅ |
 | Share a whole collection or a lightbox | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Brand portal for agencies and partners | ❌ | ✅ | ✅ | ✅ | ✅ | 🟡 |
+| Brand portal for agencies and partners | 🟡 [portal] | ✅ | ✅ | ✅ | ✅ | 🟡 |
 | Download in a chosen size or format | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Crops, focal points, on-the-fly transforms | ❌ | ✅ | ✅ | 🟡 | 🟡 | 🟡 |
 | Bulk upload with metadata mapping | 🟡 [bulk] | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -280,7 +285,9 @@ Notes. 🟡 for a leader means a higher plan, an add-on, a workflow you configur
 
 [sim]: Pictures that look alike are found by a perceptual hash and noted; there is no automatic tagging.
 
-3. A usage is recorded by a person (or a connected tool), not counted from where an asset is embedded.
+[portal]: Partners see the assets of the collections that name them, in the standard record pages; there is no branded portal page, no guidelines hub and no partner upload.
+
+3. A usage is recorded by a person (or a connected tool); an asset used through its web address counts each view for the day, but there is no report yet.
 4. A share counts its downloads; recorded usages are counted. There is no report of views, downloads or unused assets yet.
 
 ### 🏆 Where Ferrum Digital Assets stands out
@@ -306,6 +313,7 @@ Notes. 🟡 for a leader means a higher plan, an add-on, a workflow you configur
 
 ### ✅ Recently shipped
 
+- [x] **0.11.0**: An asset on the web with a counted address, partners and the Brand Partner role.
 - [x] **0.10.0**: Collections inside collections, a vocabulary of tags, one link for a collection or a selection, bulk add from Drive, look-alikes, a first day of use, rights-ending messages, the library page with counts and saved searches; Drive is asked through its operations.
 - [x] **0.9.1**: Search reads tags, description, licensor and what a file says; the same file twice is refused unless allowed.
 - [x] **0.9.0**: Upkeep runs one workspace at a time, on whichever replica is free.
@@ -416,7 +424,7 @@ docs/             provenance of the libraries it uses, and screenshots
 
 ## 📜 Changelog
 
-Every version is in [CHANGELOG.md](CHANGELOG.md). The latest is **0.10.0**.
+Every version is in [CHANGELOG.md](CHANGELOG.md). The latest is **0.11.0**.
 
 ## 🤝 Contributing
 
