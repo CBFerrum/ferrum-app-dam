@@ -251,6 +251,7 @@ async fn scenario() {
     let mut packages = ferrum_domain::packages().expect("platform packages");
     packages.extend(ferrum_app_drive::packages().expect("Drive's packages"));
     packages.extend(ferrum_app_dam::packages().expect("app packages"));
+    packages.extend(ferrum_studio::packages().expect("Studio's packages"));
     let catalog = Catalog::from_packages(packages).expect("catalog");
     let mut hooks = HookRegistry::default();
     ferrum_domain::register(&mut hooks);
@@ -261,6 +262,8 @@ async fn scenario() {
     let dam_packages: Vec<String> = ferrum_app_dam::packages().unwrap().iter().map(|p| p.name().to_string()).collect();
     hooks.app("dam", &dam_packages, ferrum_app_dam::register);
     hooks.own("dam", &dam_packages);
+    let studio_packages: Vec<String> = ferrum_studio::packages().unwrap().iter().map(|p| p.name().to_string()).collect();
+    hooks.app("studio", &studio_packages, ferrum_studio::register).own("studio", &studio_packages);
     let k = Kernel::boot(db, catalog, hooks, KernelSettings::default(), None).await.expect("boot");
     k.set_file_store(Arc::new(MemFiles::default()));
     // Drive's announcements reach DAM's sink when the outbox is dispatched, as the server's workers do.
@@ -1395,6 +1398,73 @@ async fn scenario() {
     // The people who work with assets still see who approved one.
     assert!(t.k.get(&user, "MediaAsset", shelves[0].1[0], false).await.unwrap()["approved_by"].as_str().is_some(), "a Media User sees who approved it");
     assert!(t.k.get(&maker, "MediaAsset", shelves[0].1[0], false).await.unwrap()["rights_contact"].as_str().is_some());
+
+    // ───────────── the usage dashboard (S8-A-DAM) ─────────────
+    // Studio arrives after the app, and the app's cards, charts and dashboard arrive with it, as standard items. A bad item
+    // would fail this install with the item named.
+    k.install_packages(tenant, &["studio".into()]).await.expect("Studio arrives, and the dashboard with it");
+    let studio_brand = t.user("studio-brand@brand.test", &["Brand Manager", "Studio User"]).await;
+    let studio_user = t.user("studio-user@brand.test", &["Media User", "Studio User"]).await;
+    let studio_none = t.user("studio-none@brand.test", &["Studio User"]).await;
+    let listed = ferrum_studio::builder::list(&k, &studio_brand, "Dashboard", None, None, Some("dam")).await.unwrap();
+    assert_eq!(listed["rows"].as_array().map(Vec::len), Some(1), "the package's dashboard is found by its package: {listed}");
+    let board = uid(&listed["rows"][0]["id"]);
+    let read_board = |ctx: Ctx| {
+        let k = k.clone();
+        async move {
+            let r = ferrum_studio::builder::dashboard_read(&k, &ctx, board, &serde_json::Map::new(), true).await?;
+            Ok::<_, Error>(
+                r["items"].as_array().unwrap().iter().map(|i| (i["i"].as_str().unwrap().to_string(), i["widget"].clone())).collect::<HashMap<String, Value>>(),
+            )
+        }
+    };
+    let figure = |sql: &'static str| {
+        let k = k.clone();
+        async move {
+            let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+            let n: i64 = sqlx::query_scalar(sql).bind(tenant).fetch_one(&mut *tx).await.unwrap();
+            n
+        }
+    };
+    let dec = |v: &Value| -> rust_decimal::Decimal {
+        v.as_str().map(|s| s.parse().unwrap()).or_else(|| v.as_i64().map(rust_decimal::Decimal::from)).unwrap_or_else(|| panic!("a figure, not {v}"))
+    };
+    const DAY: &str = "(now() at time zone 'UTC')::date";
+    let seen = read_board(studio_brand.clone()).await.expect("a Brand Manager opens it");
+    let expect = [
+        ("downloads", "select coalesce(sum(downloads), 0)::bigint from e_asset_share where tenant_id = $1".to_string()),
+        (
+            "links",
+            format!("select count(*) from e_asset_share where tenant_id = $1 and not coalesce(revoked, false) and expires_on between {DAY} and {DAY} + 1826"),
+        ),
+        ("usages", format!("select count(*) from e_asset_usage where tenant_id = $1 and date_trunc('month', used_on) = date_trunc('month', {DAY})")),
+        ("web", "select count(*) from e_asset_usage where tenant_id = $1 and coalesce(web, false)".to_string()),
+        (
+            "ending",
+            format!("select count(*) from e_media_asset where tenant_id = $1 and status = 'Approved' and usage_expires_on between {DAY} and {DAY} + 30"),
+        ),
+    ];
+    for (i, sql) in expect {
+        let sql: &'static str = Box::leak(sql.into_boxed_str());
+        let want = figure(sql).await;
+        assert!(want > 0 || i == "ending", "the scenario made {i} to count");
+        assert_eq!(dec(&seen[i]["value"]), rust_decimal::Decimal::from(want), "{i}: the exact figure, {:?}", seen.get(i));
+    }
+    for chart in ["by_channel", "by_month", "by_recipient", "rights_by_month"] {
+        assert!(seen.contains_key(chart), "{chart} is on the dashboard of someone who reads those records");
+    }
+    // A Media User reads only their own usages and no links at all: those widgets are left out, never shown as zero.
+    t.insert(&studio_user, "AssetUsage", json!({"asset": web_asset.to_string(), "channel": "Internal", "used_on": today.to_string(), "placement": "Deck"}))
+        .await;
+    let mine = read_board(studio_user.clone()).await.expect("a Media User opens it");
+    for gone in ["downloads", "links", "by_recipient"] {
+        assert!(!mine.contains_key(gone), "{gone}: a Media User may not read shared links: {mine:?}");
+    }
+    assert_eq!(dec(&mine["usages"]["value"]), rust_decimal::Decimal::from(1), "only their own usages");
+    assert_eq!(dec(&mine["web"]["value"]), rust_decimal::Decimal::from(0), "and none of theirs is on the web");
+    // Not shared with someone who holds none of its roles: its existence is not told.
+    let e = ferrum_studio::builder::dashboard_read(&k, &studio_none, board, &serde_json::Map::new(), false).await.expect_err("not shared");
+    assert_eq!(e.code(), "not_found");
 
     // ───────────── the upkeep's day is the workspace's ─────────────
     // No clock is set: the workspace moves to a zone whose day is not UTC's now (Pago Pago before 10:00 UTC, Kiritimati
