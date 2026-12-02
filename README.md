@@ -41,7 +41,7 @@ rights, previews, file metadata, collections, usage records and outside sharing 
 |---|---|
 | **Version** | 0.10.0 (package `dam` 0.1.9) |
 | **Kind** | Its own interface at `/dam/` (home, library with thumbnails, an asset seen whole) plus Ferrum's standard lists and forms for every record |
-| **What it adds** | 6 entities (and 2 child tables), 3 roles, 1 menu with 4 entries, 1 create shortcut, 1 assistant guide; no reports or print formats yet |
+| **What it adds** | 6 entities (and 2 child tables), 3 roles, 1 menu with 6 entries, 1 create shortcut, 1 assistant guide; no reports or print formats yet |
 | **Depends on** | Ferrum platform `>=0.4.0, <0.5`; Ferrum Drive `>=0.21` (installing Digital Assets installs Drive) |
 | **Works with** | Drive (the files), the platform's personal-data requests |
 | **Languages** | English, Arabic, Hindi |
