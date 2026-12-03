@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.1
+
+The app now says what an agent's calls are (AG-4). Approving, submitting or publishing an asset, sharing a collection, creating a share link, and changing an asset's licence, licensor, usage dates, territories or release stay a person's decision; archiving an asset and stopping a share link are destructive. The table `dam_web_view` is listed as plain. Package `dam` 0.1.11. No code or database change.
+
 ## 0.11.0
 
 Package `dam` 0.1.10. A new table (`dam_web_view`) and new entities and fields; existing assets keep working. Needs the platform's portal roles (S4-P4).
