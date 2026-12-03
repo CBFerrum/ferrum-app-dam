@@ -1325,6 +1325,10 @@ async fn scenario() {
         tx.commit().await.unwrap();
     }
     web_get(&k, tenant, &usage).await.expect("and again within its rights");
+    // A new version of the file is not what was approved: the address serves nothing until it is approved again.
+    let web_b64 = base64::engine::general_purpose::STANDARD.encode(png(98));
+    k.run_action(&maker, "DriveSpace", space_id, "upload_version", json!({"file": web_file, "content_base64": web_b64})).await.expect("a new version");
+    assert!(matches!(web_get(&k, tenant, &usage).await, Err(Error::NotFound(_))), "its file changed since it was approved: no address until it is again");
     t.act(&brand, web_asset, "archive_asset", Value::Null).await.unwrap();
     assert!(matches!(web_get(&k, tenant, &usage).await, Err(Error::NotFound(_))), "an archived asset is not served");
     // A file a page cannot show safely is not served at an address, whatever its asset's rights.

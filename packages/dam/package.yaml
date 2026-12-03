@@ -1,5 +1,5 @@
 package: dam
-version: 0.1.10
+version: 0.1.11
 label: Digital Assets
 description: "Assets kept in Drive with their rights, approved by version, collections, and usage kept within the rights"
 depends: [core, drive]
@@ -85,6 +85,9 @@ messages:
       en:
         email: {subject: "Expired: {{ doc.title }}", body: "<p>The rights of {{ doc.title }} ended on {{ doc.usage_expires_on }}. It can no longer be used or shared. To use it again, record its new rights and send it for review.</p>"}
         inapp: {title: "Expired: {{ doc.title }}", text: "{{ doc.usage_expires_on }}"}
+
+# The one table of this package's own SQL: a count of web views, never money.
+plain_tables: [dam_web_view]
 
 # The usage dashboard (S8-A-DAM): what was downloaded through links, where assets were used, and whose rights end soon.
 # Every figure is read with the viewer's own rights: a Media User counts their own usages and sees no link figures.
