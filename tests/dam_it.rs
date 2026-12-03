@@ -1458,7 +1458,12 @@ async fn scenario() {
         assert!(seen.contains_key(chart), "{chart} is on the dashboard of someone who reads those records");
     }
     // A Media User reads only their own usages and no links at all: those widgets are left out, never shown as zero.
-    t.insert(&studio_user, "AssetUsage", json!({"asset": web_asset.to_string(), "channel": "Internal", "used_on": today.to_string(), "placement": "Deck"}))
+    // (The web picture was archived above, so a fresh approved asset is the one they use.)
+    let deck_file = upload("deck.png", png(249)).await;
+    let deck_asset = uid(&t.insert(&maker, "MediaAsset", asset("Deck picture", deck_file, "Owned", json!({"collection": null}))).await["id"]);
+    t.act(&maker, deck_asset, "submit_asset", Value::Null).await.unwrap();
+    t.act(&brand, deck_asset, "approve_asset", Value::Null).await.unwrap();
+    t.insert(&studio_user, "AssetUsage", json!({"asset": deck_asset.to_string(), "channel": "Internal", "used_on": today.to_string(), "placement": "Deck"}))
         .await;
     let mine = read_board(studio_user.clone()).await.expect("a Media User opens it");
     for gone in ["downloads", "links", "by_recipient"] {
