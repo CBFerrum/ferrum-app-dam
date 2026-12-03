@@ -14,7 +14,7 @@
 use base64::Engine;
 use chrono::{Duration, Utc};
 use ferrum_kernel::tenant::NewTenant;
-use ferrum_kernel::{Ctx, Db, DbConfig, Doc, Error, HookRegistry, Kernel, KernelSettings, ListQuery, SiteRequest};
+use ferrum_kernel::{Ctx, Db, DbConfig, Doc, Error, EventSink, HookRegistry, Kernel, KernelSettings, ListQuery, SiteRequest};
 use ferrum_meta::Catalog;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -237,10 +237,19 @@ fn refused<V: std::fmt::Debug>(r: Result<V, Error>, kind: &str, says: &str) {
     assert!(ok && msg.contains(says), "expected {kind} saying {says:?}, got {msg}");
 }
 
-#[test]
-fn a_brands_library() {
+/// Its own program (`harness = false`): Drive runs its confined helpers as this very program (`<program> __helper <name>`).
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(name) = ferrum_kernel::helper::asked(&args) {
+        let mut h = HookRegistry::default();
+        let d: Vec<String> = ferrum_app_drive::packages().unwrap().iter().map(|p| p.name().to_string()).collect();
+        h.app("drive", &d, ferrum_app_drive::register);
+        ferrum_kernel::helper::serve(&h, name)
+    }
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().thread_stack_size(16 << 20).build().unwrap();
     rt.block_on(async { tokio::spawn(scenario()).await.unwrap() });
+    rt.block_on(async { tokio::spawn(without_the_helper_sandbox()).await.unwrap() });
+    println!("dam_it: every check held");
 }
 
 async fn scenario() {
@@ -264,12 +273,22 @@ async fn scenario() {
     hooks.own("dam", &dam_packages);
     let studio_packages: Vec<String> = ferrum_studio::packages().unwrap().iter().map(|p| p.name().to_string()).collect();
     hooks.app("studio", &studio_packages, ferrum_studio::register).own("studio", &studio_packages);
-    let k = Kernel::boot(db, catalog, hooks, KernelSettings::default(), None).await.expect("boot");
+    let k =
+        Kernel::boot(db, catalog, hooks, KernelSettings { helper_sandbox: Some(vec!["/usr/bin/env".into()]), ..Default::default() }, None).await.expect("boot");
     k.set_file_store(Arc::new(MemFiles::default()));
     // Drive's announcements reach DAM's sink when the outbox is dispatched, as the server's workers do.
     let drain = || {
         let k = k.clone();
-        async move { while k.dispatch_outbox_once().await.unwrap() > 0 {} }
+        async move {
+            // Drive's jobs make the pictures and words, its events say they are ready: until neither has anything left.
+            loop {
+                let jobs = k.run_jobs_once(8).await.unwrap();
+                let events = k.dispatch_outbox_once().await.unwrap();
+                if jobs == 0 && events == 0 {
+                    break;
+                }
+            }
+        }
     };
     ferrum_domain::maintenance(&k).await.expect("partitions");
     let tenant = k
@@ -595,6 +614,7 @@ async fn scenario() {
     let brief = uid(&t.insert(&maker, "MediaAsset", asset("Brief", brief_file, "Owned", json!({}))).await["id"]);
     drain().await;
     ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
+    drain().await;
     let p = t.get("MediaAsset", launch).await;
     assert_eq!((p["width"].as_i64(), p["height"].as_i64()), (Some(1200), Some(1600)), "turned as the camera was held");
     assert_eq!(
@@ -606,13 +626,13 @@ async fn scenario() {
     let (_, ctype, bytes) = t.k.read_file(&t.admin, thumbnail).await.unwrap();
     assert_eq!((ctype.as_str(), pixels(&bytes)), ("image/jpeg", (240, 320)));
     let (_, _, bytes) = t.k.read_file(&t.admin, file_id(&p["preview"])).await.unwrap();
-    assert_eq!(pixels(&bytes), (960, 1280));
+    assert_eq!(pixels(&bytes), (1200, 1600), "a preview is 1600 on its longest side at most, never made larger: this one is turned from 1600 by 1200");
     let m = t.get("MediaAsset", mark).await;
     let (_, ctype, bytes) = t.k.read_file(&t.admin, file_id(&m["thumbnail"])).await.unwrap();
     assert_eq!((ctype.as_str(), pixels(&bytes), m["has_location"].as_bool()), ("image/png", (320, 320), Some(false)), "transparency kept");
     let b = t.get("MediaAsset", brief).await;
     // A PDF with no pages to draw (only its XMP) says so.
-    assert!(b["thumbnail"].is_null() && b["rendition_note"].as_str().is_some_and(|n| n.contains("PDF") || n.contains("no pages")), "{b:?}");
+    assert!(b["thumbnail"].is_null() && b["rendition_note"].as_str().is_some_and(|n| n.starts_with("Its ") && n.contains("was not made")), "{b:?}");
     assert_eq!(
         (b["file_title"].as_str(), b["file_credit"].as_str(), b["file_keywords"].as_str(), b["tags"].as_str()),
         (Some("Spring brief"), Some("Jo Doe"), Some("spring, brief"), Some("Spring")),
@@ -621,7 +641,7 @@ async fn scenario() {
     let rows = b["tag_list"].as_array().cloned().unwrap_or_default();
     assert!(rows.len() == 1 && uid(&rows[0]["tag"]) == spring_tag, "one row, Spring: {b:?}");
     let l = t.get("MediaAsset", logo).await;
-    assert!(l["rendition_note"].as_str().is_some_and(|n| n.contains("could not be read as an image")), "{l:?}");
+    assert!(l["rendition_note"].as_str().is_some_and(|n| n.starts_with("Its ") && n.contains("was not made")), "{l:?}");
     // Renditions are seen by whoever sees the asset.
     refused(t.k.read_file(&user, thumbnail).await, "not found", "");
     t.act(&maker, launch, "submit_asset", Value::Null).await.unwrap();
@@ -655,6 +675,7 @@ async fn scenario() {
     k.run_action(&maker, "DriveSpace", space_id, "upload_version", json!({"file": launch_file, "content_base64": b64})).await.expect("a new photo");
     drain().await;
     ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
+    drain().await;
     let again = t.get("MediaAsset", launch).await;
     assert_eq!((again["status"].as_str(), again["width"].as_i64(), again["height"].as_i64()), (Some("In Review"), Some(600), Some(800)));
     assert_ne!(again["thumbnail"], p["thumbnail"]);
@@ -682,18 +703,127 @@ async fn scenario() {
     let flyer = uid(&t.insert(&maker, "MediaAsset", asset("Flyer", flyer_file, "Owned", json!({}))).await["id"]);
     drain().await;
     ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
+    drain().await;
     let d = t.get("MediaAsset", spec).await;
     let (_, ctype, bytes) = t.k.read_file(&t.admin, file_id(&d["thumbnail"])).await.unwrap();
     assert_eq!((ctype.as_str(), pixels(&bytes)), ("image/jpeg", (200, 320)), "{d:?}");
     assert!(d["preview"].is_string() && d["width"].is_null() && d["height"].is_null() && d["rendition_note"].is_null(), "{d:?}");
     let c = t.get("MediaAsset", clip).await;
-    assert!(c["thumbnail"].is_null() && c["rendition_note"].as_str().is_some_and(|n| n.ends_with("this file is video")), "{c:?}");
+    assert!(c["thumbnail"].is_null() && c["rendition_note"].as_str().is_some_and(|n| n.contains("was not made")), "{c:?}");
     let fl = t.get("MediaAsset", flyer).await;
     let (_, _, bytes) = t.k.read_file(&t.admin, file_id(&fl["thumbnail"])).await.unwrap();
     assert_eq!(pixels(&bytes), (160, 320), "{fl:?}");
     let (_, _, bytes) = t.k.read_file(&t.admin, file_id(&fl["preview"])).await.unwrap();
-    assert_eq!(pixels(&bytes), (640, 1280));
+    assert_eq!(pixels(&bytes), (800, 1600), "a page is drawn to the preview's side: 300 by 600 points");
     assert!(fl["width"].is_null() && fl["rendition_note"].is_null(), "a page's picture says nothing of the file's size: {fl:?}");
+
+    // ───────────── pictures and words come from Drive ─────────────
+    // asset_renditions_come_from_drive: two requests tied to the asset, both done, a thumbnail tied to it, and no third after another round.
+    let requests = |asset: Uuid| {
+        let k = k.clone();
+        async move {
+            let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+            let r: (i64, i64) = sqlx::query_as(
+                "select count(*)::bigint, count(*) filter (where state = 'Done')::bigint from e_drive_derivative_request where tenant_id = $1 and for_record = $2",
+            )
+            .bind(tenant)
+            .bind(asset.to_string())
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            r
+        }
+    };
+    assert_eq!(requests(mark).await, (2, 2), "a thumbnail and a preview asked of Drive, both made");
+    let mark_doc = t.get("MediaAsset", mark).await;
+    {
+        let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+        let tied: (Option<String>, Option<Uuid>) = sqlx::query_as("select entity, record_id from file_object where tenant_id = $1 and id = $2")
+            .bind(tenant)
+            .bind(file_id(&mark_doc["thumbnail"]))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(tied, (Some("MediaAsset".to_string()), Some(mark)), "the copy is the asset's own");
+    }
+    ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
+    drain().await;
+    assert_eq!(requests(mark).await, (2, 2), "another round asks nothing more: the same asking is the same request");
+    // old_renditions_are_removed_when_replaced: the version before is another source, and its pictures are gone.
+    assert_ne!(again["rendition_source"], p["rendition_source"], "the pictures were asked of the new version's file");
+    {
+        let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+        let left: i64 = sqlx::query_scalar("select count(*)::bigint from file_object where tenant_id = $1 and id = $2")
+            .bind(tenant)
+            .bind(thumbnail)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(left, 0, "the thumbnail of the version before has no file left");
+    }
+    // a_late_result_for_an_old_version_is_dropped: a result for the file the asset had is nobody's, and its copy goes.
+    let launch_now = t.get("MediaAsset", launch).await;
+    let late = file_id(&t.k.store_file(&t.admin, Some(("MediaAsset", launch)), "late.jpg", "image/jpeg", &photo(64, 48, 3)).await.unwrap()["url"]);
+    let ready = |request: Uuid, kind: &str, source: &Value, record: Uuid, file: Option<Uuid>| ferrum_kernel::outbox::Event {
+        tenant_id: tenant,
+        topic: "drive.derivative_ready".into(),
+        payload: json!({"request": request, "kind": kind, "state": "Done", "source": source, "for_entity": "MediaAsset", "for_record": record, "result_file": file}),
+        ..Default::default()
+    };
+    ferrum_app_dam::Results.on_event(&k, &ready(Uuid::now_v7(), "thumbnail", &p["rendition_source"], launch, Some(late))).await.unwrap();
+    assert_eq!(t.get("MediaAsset", launch).await["thumbnail"], launch_now["thumbnail"], "a result for an old version changes nothing");
+    refused(t.k.read_file(&t.admin, late).await, "not found", "");
+    // the_same_result_twice_changes_nothing: the thumbnail Drive made, told again.
+    let (made_request, made_file): (String, Option<String>) = {
+        let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+        sqlx::query_as("select id::text, result_file from e_drive_derivative_request where tenant_id = $1 and for_record = $2 and kind = 'thumbnail'")
+            .bind(tenant)
+            .bind(mark.to_string())
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap()
+    };
+    let told = ready(made_request.parse().unwrap(), "thumbnail", &mark_doc["rendition_source"], mark, made_file.map(|f| f.parse().unwrap()));
+    ferrum_app_dam::Results.on_event(&k, &told).await.unwrap();
+    ferrum_app_dam::Results.on_event(&k, &told).await.unwrap();
+    assert_eq!(t.get("MediaAsset", mark).await["updated_at"], mark_doc["updated_at"], "told twice, written once");
+    // asset_found_by_words_in_its_pdf: the words inside a PDF are searched, and only by someone who may see the asset.
+    let minutes_file = upload("minutes.pdf", text_pdf("harvest quarterly review")).await;
+    let minutes = uid(&t.insert(&maker, "MediaAsset", asset("Minutes", minutes_file, "Owned", json!({}))).await["id"]);
+    ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
+    drain().await;
+    assert!(t.get("MediaAsset", minutes).await["file_text"].as_str().is_some_and(|w| w.contains("harvest")), "the words of its pages are kept");
+    assert!(found(user.clone(), "harvest").await.is_empty(), "a Media User may not see it before it is approved");
+    t.act(&maker, minutes, "submit_asset", Value::Null).await.unwrap();
+    t.act(&brand, minutes, "approve_asset", Value::Null).await.unwrap();
+    assert_eq!(found(user.clone(), "harvest").await, vec![minutes], "approved, it is found by a word inside it");
+    // drive_busy_leaves_the_asset_for_the_next_round: 10,000 requests waiting in Drive: nothing is written, the asset waits.
+    let jam_file = upload("jam.jpg", photo(64, 48, 5)).await;
+    let jam = uid(&t.insert(&maker, "MediaAsset", asset("Jam", jam_file, "Owned", json!({}))).await["id"]);
+    {
+        let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+        sqlx::query(
+            "insert into drive_derivative (tenant_id, id, source, kind, spec_digest, tool, state) \
+             select $1, gen_random_uuid(), (select id from file_object where tenant_id = $1 limit 1), 'text', lpad(i::text, 64, '0'), 1, 'running' from generate_series(1, 10000) i",
+        )
+        .bind(tenant)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
+    let waiting = t.get("MediaAsset", jam).await;
+    assert!(waiting["renditions_of"].is_null() && waiting["thumbnail"].is_null() && waiting["width"].is_null(), "busy Drive: nothing written, {waiting:?}");
+    assert_eq!(requests(jam).await, (0, 0), "and nothing asked");
+    {
+        let mut tx = k.db.tenant_tx(tenant).await.unwrap();
+        sqlx::query("delete from drive_derivative where tenant_id = $1 and spec_digest like '0000000000%'").bind(tenant).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
+    drain().await;
+    assert!(!t.get("MediaAsset", jam).await["thumbnail"].is_null(), "the next round asks, and Drive makes it");
 
     // The people and the place a file shows, and its licence's terms: approved only once releases are held.
     let said = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/" xmlns:xmpRights="http://ns.adobe.com/xap/1.0/rights/"><Iptc4xmpExt:PersonInImage><rdf:Bag><rdf:li>Ana Rao</rdf:li><rdf:li>Pat Lee</rdf:li></rdf:Bag></Iptc4xmpExt:PersonInImage><Iptc4xmpExt:LocationShown><rdf:Bag><rdf:li rdf:parseType="Resource"><Iptc4xmpExt:City>Sydney</Iptc4xmpExt:City></rdf:li></rdf:Bag></Iptc4xmpExt:LocationShown><xmpRights:UsageTerms><rdf:Alt><rdf:li xml:lang="x-default">Web only</rdf:li></rdf:Alt></xmpRights:UsageTerms></rdf:Description></rdf:RDF></x:xmpmeta>"#;
@@ -704,6 +834,7 @@ async fn scenario() {
     let team = uid(&t.insert(&maker, "MediaAsset", asset("Team", team_file, "Owned", json!({}))).await["id"]);
     drain().await;
     ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
+    drain().await;
     let tm = t.get("MediaAsset", team).await;
     assert_eq!(
         (tm["file_people"].as_str(), tm["file_place"].as_str(), tm["file_usage_terms"].as_str()),
@@ -1136,6 +1267,7 @@ async fn scenario() {
     }
     drain().await;
     ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
+    drain().await;
     for a in &pictures {
         assert!(!t.get("MediaAsset", *a).await["thumbnail"].is_null(), "every one of the 25 has its thumbnail after one round");
     }
@@ -1158,6 +1290,7 @@ async fn scenario() {
     let copy = uid(&t.insert(&maker, "MediaAsset", asset("Scene copy", copy_file, "Owned", json!({}))).await["id"]);
     drain().await;
     ferrum_app_dam::maintenance_on(&k, tenant, Some(today)).await.unwrap();
+    drain().await;
     assert!(t.get("MediaAsset", original).await["phash"].as_i64().is_some(), "its hash comes with its thumbnail");
     let noted = t.get("MediaAsset", copy).await;
     assert_eq!(noted["similar_to"].as_str(), Some(original.to_string().as_str()), "a re-saved copy is noted as a look-alike: {noted:?}");
@@ -1549,4 +1682,94 @@ fn opener(url: &str) -> ferrum_kernel::vault::Opener {
         kdf: ferrum_kernel::vault::Kdf { m_kib: 64, t: 1, p: 1 },
         ..Default::default()
     }
+}
+
+/// A PDF of one page with these words on it, set in a standard font; its cross-reference worked out.
+fn text_pdf(words: &str) -> Vec<u8> {
+    let content = format!("BT /F1 24 Tf 50 700 Td ({words}) Tj ET");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+    ];
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = vec![];
+    for (i, o) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+    }
+    let xref = out.len();
+    out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+    for o in offsets {
+        out.extend(format!("{o:010} 00000 n \n").bytes());
+    }
+    out.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).bytes());
+    out
+}
+
+/// An installation without the operator's helper sandbox: Drive makes no pictures and says so; what DAM reads itself is still filled.
+async fn without_the_helper_sandbox() {
+    let url = std::env::var("FERRUM_DAM_TEST_DATABASE_URL").unwrap_or_else(|_| "postgres://ferrum:ferrum@localhost:5432/ferrum_dam_test".into());
+    let db = Db::connect(DbConfig { url: url.clone(), max_connections: 8, ..Default::default() }).await.expect("connect");
+    sqlx::raw_sql("drop schema if exists vault cascade; drop schema if exists public cascade; create schema public;").execute(&db.pool).await.expect("reset");
+    ferrum_kernel::vault::open(&db, opener(&url), false).await.expect("the vault");
+    let mut packages = ferrum_domain::packages().expect("platform packages");
+    packages.extend(ferrum_app_drive::packages().expect("Drive's packages"));
+    packages.extend(ferrum_app_dam::packages().expect("app packages"));
+    let catalog = Catalog::from_packages(packages).expect("catalog");
+    let mut hooks = HookRegistry::default();
+    ferrum_domain::register(&mut hooks);
+    let drive_packages: Vec<String> = ferrum_app_drive::packages().unwrap().iter().map(|p| p.name().to_string()).collect();
+    hooks.app("drive", &drive_packages, ferrum_app_drive::register);
+    hooks.own("drive", &drive_packages);
+    let dam_packages: Vec<String> = ferrum_app_dam::packages().unwrap().iter().map(|p| p.name().to_string()).collect();
+    hooks.app("dam", &dam_packages, ferrum_app_dam::register);
+    hooks.own("dam", &dam_packages);
+    // The default settings: no helper sandbox.
+    let k = Kernel::boot(db, catalog, hooks, KernelSettings::default(), None).await.expect("boot");
+    k.set_file_store(Arc::new(MemFiles::default()));
+    ferrum_domain::maintenance(&k).await.expect("partitions");
+    let tenant = k
+        .create_tenant(NewTenant {
+            slug: "brand".into(),
+            name: "Brand Co".into(),
+            admin_email: "admin@brand.test".into(),
+            admin_password: "Correct-Horse-9".into(),
+            admin_name: None,
+            packages: vec!["dam".into()],
+            settings: Some(json!({"timezone": "UTC"})),
+        })
+        .await
+        .expect("tenant");
+    let session = k.login("brand", "admin@brand.test", "Correct-Horse-9").await.expect("login");
+    let admin = k.load_ctx(tenant, session.user, Some(session.token_version), "it".into()).await.expect("ctx");
+    let t = T { k: k.clone(), tenant, admin };
+    t.insert(&t.admin, "DriveSettings", json!({"max_upload_mb": 2, "user_quota_mb": 100, "team_quota_mb": 1000, "trash_days": 30, "max_versions": 5})).await;
+    let maker = t.user("maker@brand.test", &["Media Contributor", "Drive User"]).await;
+    let space = t.insert(&maker, "DriveSpace", json!({})).await;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(photo(64, 48, 9));
+    let file = uid(&k
+        .run_action(&maker, "DriveSpace", uid(&space["id"]), "upload", json!({"folder": space["root_folder"], "name": "plain.jpg", "content_base64": b64}))
+        .await
+        .expect("uploaded")["id"]);
+    let made = uid(&t.insert(&maker, "MediaAsset", json!({"title": "Plain", "drive_file": file.to_string(), "license": "Owned"})).await["id"]);
+    ferrum_app_dam::maintenance_on(&k, tenant, Some(Utc::now().date_naive())).await.unwrap();
+    loop {
+        let jobs = k.run_jobs_once(8).await.unwrap();
+        let events = k.dispatch_outbox_once().await.unwrap();
+        if jobs == 0 && events == 0 {
+            break;
+        }
+    }
+    let a = t.get("MediaAsset", made).await;
+    assert!(a["thumbnail"].is_null(), "no helper, no picture: {a:?}");
+    assert_eq!(
+        a["rendition_note"].as_str(),
+        Some("Its thumbnail was not made: file helpers are not configured on this installation"),
+        "the asset says why: {a:?}"
+    );
+    assert_eq!(a["taken"].as_str(), Some("2026-05-01 10:30:00"), "what its file says is still read here");
+    assert!(a["width"].as_i64().is_some() && a["height"].as_i64().is_some(), "and its size, from its header: {a:?}");
 }

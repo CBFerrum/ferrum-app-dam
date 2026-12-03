@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.13.0
+
+Package `dam` 0.1.13. Needs Drive 0.27 (its file results, `drive.drive_derivative_request`). Two hidden fields on an asset (`file_text`, `rendition_source`); no new table.
+
+- **Pictures and words come from Drive.** An asset's thumbnail, its preview and the words inside its file are asked of Drive, once for each version of the file, and kept as Drive says they are ready. Drive makes them in a confined helper with a time limit, so DAM no longer decodes any picture or draws any PDF itself (the preview is now 1600 pixels on its longest side, never made larger; a thumbnail stays 320). The asset's size in pixels, its EXIF and XMP are still read by DAM, from the file's header and metadata.
+- **Words inside files are searched.** PDFs, Word, Excel and PowerPoint files and plain text give their words to the asset (200,000 characters at most), found by the library's search and by agents, only by someone who may see the asset.
+- **What an operator sets.** An installation without Drive's helper sandbox (`/run/ferrum/helper-sandbox`) makes no new thumbnails, previews or words: each asset says so ("file helpers are not configured on this installation") and keeps what it had. Assets made before keep their pictures until their file changes. Set the sandbox as Drive's README says to have them made.
+- Drive busy (10,000 results waiting) leaves an asset for the next round untouched.
+
 ## 0.12.0
 
 Needs the platform with dashboards (Studio, S8). The app now ships a dashboard, "Digital assets usage": number cards for downloads through links, live links, usages this month, assets on the web and rights ending in 30 days, and charts of usages by channel and by month, downloads by recipient and rights ending by month. It is shared with Brand Manager, Media Contributor and Media User; each person sees only the figures of what they may read. Package `dam` 0.1.12. No database change.

@@ -105,7 +105,7 @@
   agent: {money: false, decides: [license, licensor, usage_expires_on, usable_from, territories, people_released], sends: false}
   module: dam
   title_field: title
-  search_fields: [tags, description, licensor, file_title, file_caption, file_keywords, file_credit, file_people, file_place]
+  search_fields: [tags, description, licensor, file_title, file_caption, file_keywords, file_credit, file_people, file_place, file_text]
   indexes: [[sha256], [drive_file], [phash]]
   description: A file in Drive with what may be done with it, and what the file says of itself. Approved, it is the version approved that may be used, while its rights last.
   fields:
@@ -136,7 +136,7 @@
     - {name: review_note, perm_group: staff, type: text, read_only: true, no_copy: true}
     - {name: usages, type: int, read_only: true, no_copy: true, in_list: true}
     - {name: thumbnail, type: attach, read_only: true, no_copy: true, description: "A small picture of it, 320 pixels on its longest side, made from its file"}
-    - {name: preview, type: attach, read_only: true, no_copy: true, description: "A picture of it for screens, 1280 pixels on its longest side at most"}
+    - {name: preview, type: attach, read_only: true, no_copy: true, description: "A picture of it for screens, 1600 pixels on its longest side at most"}
     - {name: width, type: int, label: Width (Pixels), read_only: true, no_copy: true}
     - {name: height, type: int, label: Height (Pixels), read_only: true, no_copy: true}
     - {name: taken, type: data, read_only: true, no_copy: true, in_filter: true, description: "When its file says it was taken, in the camera's own time"}
@@ -155,6 +155,8 @@
     - {name: similar_to, type: link, to: MediaAsset, read_only: true, no_copy: true, in_filter: true, label: Looks Like, description: "The asset whose picture was nearly the same when this one's thumbnail was made, if there was one: a note, not a rule"}
     - {name: rendition_note, type: data, read_only: true, no_copy: true, description: "Why it has no renditions"}
     - {name: renditions_of, type: data, read_only: true, no_copy: true, hidden: true, description: "The digest of the file its renditions and facts were made from"}
+    - {name: file_text, type: text, read_only: true, hidden: true, no_copy: true, description: "The words inside its file (a PDF, a document, a sheet, a deck), kept for search; 200,000 characters at most"}
+    - {name: rendition_source, type: data, max_length: 36, read_only: true, hidden: true, no_copy: true, description: "The stored file its renditions were last asked of"}
   actions:
     - name: find_similar
       label: Find Look-Alikes

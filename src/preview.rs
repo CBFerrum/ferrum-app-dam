@@ -1,12 +1,10 @@
 //! Previews. Whoever may see an asset sees its file in the page: `GET /api/app/dam/preview/{asset}`
 //! answers the file of its current version, read with the person's own rights, for the kinds a
 //! browser shows by itself and safely (PDF, video, audio and pictures, never a page or SVG that
-//! could run in this workspace's origin). An office document's thumbnail comes from the picture of
-//! its first page it carries (ODF always does; OOXML when saved with one).
+//! could run in this workspace's origin).
 
 use ferrum_domain::util::id;
 use ferrum_kernel::{Ctx, Error, Kernel, Result, SiteRequest, SiteResponse};
-use std::io::{Cursor, Read};
 use uuid::Uuid;
 
 /// The kinds of file a page shows by itself, without running anything of theirs.
@@ -65,53 +63,13 @@ pub(crate) async fn preview(k: &Kernel, req: &SiteRequest, asset: &str) -> Resul
     Ok(SiteResponse::file(200, &info.content_type, headers, object))
 }
 
-/// The picture of its first page an office document carries: ODF's `Thumbnails/thumbnail.png`, or
-/// OOXML's `docProps/thumbnail` in JPEG or PNG; at most 10 MB of it is read.
-pub(crate) fn embedded_thumbnail(bytes: &[u8]) -> Option<Vec<u8>> {
-    if !bytes.starts_with(b"PK\x03\x04") {
-        return None;
-    }
-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
-    for name in ["Thumbnails/thumbnail.png", "docProps/thumbnail.jpeg", "docProps/thumbnail.jpg", "docProps/thumbnail.png"] {
-        let Ok(entry) = zip.by_name(name) else { continue };
-        let mut out = Vec::new();
-        entry.take(10 << 20).read_to_end(&mut out).ok()?;
-        return (!out.is_empty()).then_some(out);
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
-
-    /// A zip of `files` (name, content), stored.
-    pub(crate) fn zipped(files: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-        for (name, content) in files {
-            w.start_file(*name, options).unwrap();
-            w.write_all(content).unwrap();
-        }
-        w.finish().unwrap().into_inner()
-    }
 
     #[test]
     fn what_a_page_shows_by_itself() {
         assert!(["application/pdf", "video/mp4", "audio/mpeg", "image/png", "Image/JPEG; charset=binary"].iter().all(|t| previewable(t)));
         assert!(!["text/html", "image/svg+xml", "application/xhtml+xml", "application/zip", "text/plain", ""].iter().any(|t| previewable(t)));
-    }
-
-    #[test]
-    fn office_documents_carry_their_first_page() {
-        let odt = zipped(&[("mimetype", b"application/vnd.oasis.opendocument.text"), ("Thumbnails/thumbnail.png", b"\x89PNG picture")]);
-        assert_eq!(embedded_thumbnail(&odt).as_deref(), Some(&b"\x89PNG picture"[..]));
-        let docx = zipped(&[("[Content_Types].xml", b"<Types/>"), ("docProps/thumbnail.jpeg", b"\xff\xd8 picture")]);
-        assert_eq!(embedded_thumbnail(&docx).as_deref(), Some(&b"\xff\xd8 picture"[..]));
-        let without = zipped(&[("word/document.xml", b"<w:document/>"), ("docProps/thumbnail.wmf", b"metafile")]);
-        assert_eq!(embedded_thumbnail(&without), None, "a metafile is not a picture made here");
-        assert_eq!(embedded_thumbnail(b"%PDF-1.7"), None);
-        assert_eq!(embedded_thumbnail(b"PK\x03\x04 not really a zip"), None);
     }
 }

@@ -7,7 +7,7 @@
 
 <br>
 
-[![Version](https://img.shields.io/badge/version-0.12.0-c2410c?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.13.0-c2410c?style=flat-square)](CHANGELOG.md)
 [![Licence: AGPL-3.0](https://img.shields.io/badge/licence-AGPL--3.0-blue?style=flat-square)](LICENSE)
 [![Ferrum platform](https://img.shields.io/badge/runs%20on-Ferrum-2f5bea?style=flat-square)](https://github.com/CBFerrum/Ferrum)
 ![Rust](https://img.shields.io/badge/Rust-server-b7410e?style=flat-square&logo=rust)
@@ -39,10 +39,10 @@ rights, previews, file metadata, collections, usage records and outside sharing 
 
 | | |
 |---|---|
-| **Version** | 0.12.0 (package `dam` 0.1.12) |
+| **Version** | 0.13.0 (package `dam` 0.1.13) |
 | **Kind** | Its own interface at `/dam/` (home, library with thumbnails, an asset seen whole) plus Ferrum's standard lists and forms for every record |
 | **What it adds** | 6 entities (and 2 child tables), 3 roles, 1 menu with 6 entries, 1 create shortcut, 1 assistant guide; no reports or print formats yet |
-| **Depends on** | Ferrum platform `>=0.4.0, <0.5`; Ferrum Drive `>=0.21` (installing Digital Assets installs Drive) |
+| **Depends on** | Ferrum platform `>=0.4.0, <0.5`; Ferrum Drive `>=0.27.0` (installing Digital Assets installs Drive) |
 | **Works with** | Drive (the files), the platform's personal-data requests |
 | **Languages** | English, Arabic, Hindi |
 | **Tests** | 12 Rust tests against a real PostgreSQL and a Drive; interface checks in CI |
@@ -131,9 +131,10 @@ rights, previews, file metadata, collections, usage records and outside sharing 
 
 ### 🖼️ Renditions and what the file says
 
-- **Thumbnails and previews.** Each image gets a thumbnail (320 pixels on its longest side) and a preview (1280 at most), turned the way the camera was held. They are JPEG, or PNG when the image has transparency, and are seen by whoever can see the asset. Upkeep looks at up to 10 changed assets per round and removes the renditions of the version before.
-- **PDFs and office documents.** A PDF's first page is drawn on white as its renditions (pure-Rust rasteriser). An office document that carries a picture of its first page gets its renditions from it (OpenDocument always does; Word, Excel and PowerPoint files when saved with one).
-- **Limits are said, not hidden.** A file that is not an image, an image over 40 megapixels or 50 MB, an encrypted PDF, and a file that cannot be read each keep a note saying why there are no renditions. A video has no frame still: the server carries no video decoder.
+- **Thumbnails and previews, made by Drive.** Each image gets a thumbnail (320 pixels on its longest side) and a preview (1600 at most, never made larger), turned the way the camera was held. They are JPEG, or PNG when the image has transparency, and are seen by whoever can see the asset. Digital Assets asks Drive for them once for each version of the file; Drive makes them in a confined helper with a time limit, and tells when each is ready. The pictures of the version before are removed. An installation needs the operator's helper sandbox for this (see Drive).
+- **PDFs, office documents and video.** Drive makes their thumbnail and preview too: a PDF's first page, the picture an office document carries (or its first page through the renderer), a video's frame when the operator has set up the video tool.
+- **The words inside a file are searched.** For PDFs, Word, Excel and PowerPoint files and plain text, Drive reads the words and the asset keeps up to 200,000 characters for search, seen by whoever may see the asset.
+- **Limits are said, not hidden.** A file Drive cannot make pictures of (not a kind it handles, too large, encrypted, unreadable, or an installation without the helper sandbox) keeps a note saying why. Its size, EXIF and XMP are still read.
 - **EXIF.** Size in pixels, when it was taken (camera time), the camera, and the creator and copyright it names.
 - **XMP and IPTC.** From any file up to 50 MB, XMP gives title, caption, creators, credit line, copyright and keywords; a JPEG's IPTC record fills what XMP leaves unsaid. The asset keeps Title, Caption and Keywords In The File, and the keywords become its tags when it has none.
 - **Place, people and licence in the file.** The place shown (not where it was taken), the people shown, usage terms and a licence web address.
@@ -278,7 +279,7 @@ Compared with Bynder, Adobe Experience Manager Assets, Canto, Brandfolder and, a
 Notes. 🟡 for a leader means a higher plan, an add-on, a workflow you configure, or only part of the feature.
 
 1. Collections nest and tags are a vocabulary with synonyms; field sets by asset type are not built (extra fields can be added in Studio).
-2. The library page searches an asset's title, tags, description, licensor and what its file says (title, caption, keywords, creator, people, place), with counts for licence, kind and status, and saved searches. No counts for collections or tags, and no text inside files or OCR yet.
+2. The library page searches an asset's title, tags, description, licensor, what its file says (title, caption, keywords, creator, people, place) and the words inside PDFs and Office files, with counts for licence, kind and status, and saved searches. No counts for collections or tags, and no OCR of pictures yet.
 
 [dup]: An exact copy of a file already in the library is refused, naming the asset (to someone who may read it), unless Allow Duplicate is ticked. A courtesy, not a key: two saves in the same second may both pass. Re-saved or resized copies are not found yet.
 [bulk]: Files already in Drive are added up to 200 at a time with defaults and a row of their own for each; there is no upload of a zip and no bulk edit.
@@ -313,6 +314,7 @@ Notes. 🟡 for a leader means a higher plan, an add-on, a workflow you configur
 
 ### ✅ Recently shipped
 
+- [x] **0.13.0**: Pictures and the words inside files come from Drive, made once in a confined helper; the words are searched.
 - [x] **0.11.0**: An asset on the web with a counted address, partners and the Brand Partner role.
 - [x] **0.10.0**: Collections inside collections, a vocabulary of tags, one link for a collection or a selection, bulk add from Drive, look-alikes, a first day of use, rights-ending messages, the library page with counts and saved searches; Drive is asked through its operations.
 - [x] **0.9.1**: Search reads tags, description, licensor and what a file says; the same file twice is refused unless allowed.
@@ -344,14 +346,13 @@ Notes. 🟡 for a leader means a higher plan, an add-on, a workflow you configur
 
 - [ ] A video frame still, transcodes and subtitles (needs an external video tool).
 - [ ] Crops, focal points and on-the-fly transforms.
-- [ ] Text inside files, and OCR.
+- [ ] OCR of pictures.
 - [ ] A brand guidelines hub: logos, colours, fonts, do and don't pages.
 - [ ] A brand portal for agencies and partners.
 - [ ] Several approval steps, and approvers per collection.
 - [ ] AI tagging.
 - [ ] Plugins for Adobe, Figma and Canva.
 - [ ] EXIF beyond the basics (exposure, lens) and PLUS licensing fields.
-- [ ] Renditions for images over 40 megapixels or 50 MB.
 - [ ] A watermark on files other than pictures.
 - [ ] Licence kinds and channels as editable lists.
 

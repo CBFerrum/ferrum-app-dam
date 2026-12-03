@@ -5,9 +5,9 @@
 //!   days; approval by a Brand Manager of the file's version then; a new version back to review;
 //!   expiry; usages only of the approved version, within its days, and editorial-only assets not
 //!   used to sell.
-//! * `renditions`: a thumbnail and a preview of each image, and what its file says of it (its size,
-//!   when it was taken, the camera, the creator and copyright it names, whether it records where),
-//!   made again for each new version.
+//! * `renditions`: what each file says of itself (its size, when it was taken, the camera, the creator and
+//!   copyright it names, whether it records where), read again for each new version, and Drive asked for its
+//!   thumbnail, its preview and the words inside it, which `drive::Results` keeps as Drive makes them.
 //! * `web`: an asset's usage on the web, with an address that serves the version approved and counts its views.
 //! * `sharing`: approved assets handed outside by links shown once, each a usage, giving the
 //!   version approved while the link and the asset allow.
@@ -34,6 +34,8 @@ use serde_json::Value;
 use std::sync::Arc;
 use uuid::Uuid;
 
+pub use drive::{FileChanges, Results};
+
 include!(concat!(env!("OUT_DIR"), "/packages.rs"));
 include!(concat!(env!("OUT_DIR"), "/ui.rs"));
 
@@ -56,6 +58,7 @@ pub fn register(hooks: &mut HookRegistry) {
         .register("AssetShare", Arc::new(assets::ShareHook));
     hooks.add_site("dam", Arc::new(sharing::DamSite));
     hooks.add_event_sink(Arc::new(drive::FileChanges));
+    hooks.add_event_sink(Arc::new(drive::Results));
 }
 
 /// This app's reports: none of its own yet.

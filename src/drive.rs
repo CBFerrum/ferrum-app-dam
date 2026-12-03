@@ -14,6 +14,8 @@ use uuid::Uuid;
 const FACTS: &str = "drive.drive_file.facts";
 const SPACES: &str = "drive.drive_space.list";
 const ITEM: &str = "drive.drive_space.item_info";
+const CREATE: &str = "drive.drive_derivative_request.create";
+const RESULT: &str = "drive.drive_derivative_request.result";
 
 /// Drive's answer for one file.
 pub(crate) struct FileFacts {
@@ -66,6 +68,42 @@ pub(crate) async fn facts(k: &Kernel, ctx: &Ctx, tx: &mut Tx, file: Uuid, versio
         asked: uuid(&r["version"]["stored_file"]),
     }))
 }
+
+/// What came of asking Drive for a picture or the words of a file.
+pub(crate) enum Asked {
+    Yes,
+    /// Drive refused for good (the words say why).
+    No(String),
+    /// Drive is busy or away: ask again in a later round.
+    Later,
+}
+
+/// One request to Drive for `kind` of `source` (a stored file), tied to `asset`, in the caller's transaction. The one place
+/// the create operation is called. The key makes a second ask of the same thing the same request.
+pub(crate) async fn ask(k: &Kernel, ctx: &Ctx, tx: &mut Tx, asset: Uuid, source: Uuid, kind: &str) -> Result<Asked> {
+    let inv = Invocation::new(CREATE, json!({"values": {"source": source, "kind": kind, "for_entity": "MediaAsset", "for_record": asset}}))
+        .key(format!("dam:rendition:{asset}:{source}:{kind}"));
+    match k.call_tx(&crate::keys::handle()?, ctx, tx, &inv).await {
+        Ok(_) => Ok(Asked::Yes),
+        Err(Error::Unavailable(_) | Error::RetryAfter(..) | Error::Wait(..) | Error::Retryable(_) | Error::TooManyRequests(_)) => Ok(Asked::Later),
+        Err(e @ (Error::Forbidden(_) | Error::Refused { .. } | Error::Invalid(_) | Error::Validation(_) | Error::NotFound(_))) => Ok(Asked::No(e.to_string())),
+        Err(e) => Err(e),
+    }
+}
+
+/// What Drive made for a request: its state, the stored file, the words, and why there is none. None when Drive does not say.
+pub(crate) async fn made(k: &Kernel, ctx: &Ctx, tx: &mut Tx, request: Uuid) -> Result<Option<(String, Option<Uuid>, Option<String>, Option<String>)>> {
+    let r = match call(k, ctx, tx, RESULT, json!({"id": request})).await {
+        Ok(r) => r,
+        Err(Error::NotFound(_) | Error::Forbidden(_) | Error::Refused { .. }) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let text = |f: &str| r.get(f).and_then(Value::as_str).map(str::to_string);
+    Ok(Some((text("state").unwrap_or_default(), uuid(&r["file"]), text("text"), text("note"))))
+}
+
+/// The most characters of a file's words an asset keeps for search.
+const WORDS: usize = 200_000;
 
 /// Whether the person behind the save may open `file` in Drive: they have a space, and Drive shows them the item.
 pub(crate) async fn may_open(hc: &mut HookCtx<'_>, file: Uuid) -> Result<bool> {
@@ -135,6 +173,113 @@ impl EventSink for FileChanges {
             }
         }
         tx.commit().await?;
+        Ok(())
+    }
+}
+
+/// What Drive made for the assets that asked it: the pictures and the words of their files, as each request ends. Only what
+/// is still the asset's own is kept: a result for a file the asset no longer has is dropped, and the copy removed.
+pub struct Results;
+
+#[async_trait]
+impl EventSink for Results {
+    async fn on_event(&self, k: &Kernel, ev: &Event) -> Result<()> {
+        let p = &ev.payload;
+        if ev.topic != "drive.derivative_ready" || p["for_entity"].as_str() != Some("MediaAsset") {
+            return Ok(());
+        }
+        let (Some(request), Some(asset), Some(kind)) = (uuid(&p["request"]), uuid(&p["for_record"]), p["kind"].as_str()) else {
+            // Retrying cannot mend it: dropped.
+            return Ok(());
+        };
+        let (source, result_file, state) = (uuid(&p["source"]), uuid(&p["result_file"]), p["state"].as_str().unwrap_or_default());
+        let tenant = ev.tenant_id;
+        let schema = k.registry.schema(tenant).await?;
+        if schema.entity("MediaAsset").is_none() {
+            return Ok(());
+        }
+        let ctx = Ctx::system(tenant, schema);
+        // The thumbnail is read before the transaction: its hash is made from the bytes.
+        let mut hash = 0;
+        if state == "Done"
+            && kind == "thumbnail"
+            && let Some(f) = result_file
+        {
+            match k.read_file(&ctx, f).await {
+                Ok((_, _, bytes)) => hash = crate::renditions::dhash(&bytes).unwrap_or(0),
+                Err(e @ Error::Unavailable(_)) => return Err(e),
+                Err(_) => {}
+            }
+        }
+        let mut tx = k.db.tenant_tx(tenant).await?;
+        let doc = match k.get_tx(&ctx, &mut tx, "MediaAsset", asset, true).await {
+            Ok(d) => d,
+            Err(Error::NotFound(_)) => {
+                drop(tx);
+                if let Some(f) = result_file {
+                    let _ = k.remove_file(&ctx, f).await;
+                }
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        let text = |f: &str| doc.get(f).and_then(Value::as_str).map(str::to_string);
+        // The asset's file changed since it asked: this is for the file before, and nobody's.
+        if source.map(|s| s.to_string()) != text("rendition_source") {
+            drop(tx);
+            if let Some(f) = result_file {
+                let _ = k.remove_file(&ctx, f).await;
+            }
+            return Ok(());
+        }
+        let mut values = serde_json::Map::new();
+        let mut replaced: Option<Uuid> = None;
+        match (state, kind) {
+            ("Done", "thumbnail" | "preview") => {
+                let Some(f) = result_file else { return Ok(()) };
+                let field = kind;
+                let now = format!("/files/{f}");
+                if text(field).as_deref() == Some(now.as_str()) {
+                    return Ok(());
+                }
+                replaced = crate::renditions::stored(text(field).as_deref());
+                values.insert(field.into(), json!(now));
+                if kind == "thumbnail" {
+                    let near = crate::renditions::nearest(&mut tx, tenant, asset, hash, 4, 1).await?.into_iter().next();
+                    values.insert("phash".into(), json!(hash));
+                    values.insert("similar_to".into(), json!(near.map(|n| n.0.to_string())));
+                }
+            }
+            ("Done", "text" | "ocr") => {
+                let words = made(k, &ctx, &mut tx, request).await?.and_then(|m| m.2);
+                let words: Option<String> = words.map(|w| w.chars().take(WORDS).collect());
+                if words.is_none() || words == text("file_text") {
+                    return Ok(());
+                }
+                values.insert("file_text".into(), json!(words));
+            }
+            ("Failed" | "Skipped", _) => {
+                let empty = match kind {
+                    "thumbnail" => text("thumbnail").is_none(),
+                    "preview" => text("preview").is_none(),
+                    "text" | "ocr" => text("file_text").is_none(),
+                    _ => false,
+                };
+                let note = made(k, &ctx, &mut tx, request).await?.and_then(|m| m.3).unwrap_or_else(|| "Drive gave no reason".into());
+                let note = format!("Its {kind} was not made: {note}");
+                // The first reason stands: one file, one note.
+                if !empty || text("rendition_note").is_some() {
+                    return Ok(());
+                }
+                values.insert("rendition_note".into(), json!(note));
+            }
+            _ => return Ok(()),
+        }
+        k.set_values_tx(&ctx, &mut tx, "MediaAsset", asset, values).await?;
+        tx.commit().await?;
+        if let Some(old) = replaced {
+            let _ = k.remove_file(&ctx, old).await;
+        }
         Ok(())
     }
 }

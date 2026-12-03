@@ -1,5 +1,5 @@
 package: dam
-version: 0.1.12
+version: 0.1.13
 label: Digital Assets
 description: "Assets kept in Drive with their rights, approved by version, collections, and usage kept within the rights"
 depends: [core, drive]
@@ -9,6 +9,8 @@ uses:
   - {capability: drive.drive_file.facts, version: ">=0.3.2, <0.5"}
   - {capability: drive.drive_space.list, version: ">=0.3.2, <0.5"}
   - {capability: drive.drive_space.item_info, version: ">=0.3.2, <0.5"}
+  - {capability: drive.drive_derivative_request.create, version: "^0.4"}
+  - {capability: drive.drive_derivative_request.result, version: "^0.4"}
 
 modules:
   - name: dam
