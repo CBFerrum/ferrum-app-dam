@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.0
+
+Needs the platform with dashboards (Studio, S8). The app now ships a dashboard, "Digital assets usage": number cards for downloads through links, live links, usages this month, assets on the web and rights ending in 30 days, and charts of usages by channel and by month, downloads by recipient and rights ending by month. It is shared with Brand Manager, Media Contributor and Media User; each person sees only the figures of what they may read. Package `dam` 0.1.12. No database change.
+
 ## 0.11.1
 
 The app now says what an agent's calls are (AG-4). Approving, submitting or publishing an asset, sharing a collection, creating a share link, and changing an asset's licence, licensor, usage dates, territories or release stay a person's decision; archiving an asset and stopping a share link are destructive. The table `dam_web_view` is listed as plain. Package `dam` 0.1.11. No code or database change.

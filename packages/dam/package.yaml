@@ -1,5 +1,5 @@
 package: dam
-version: 0.1.11
+version: 0.1.12
 label: Digital Assets
 description: "Assets kept in Drive with their rights, approved by version, collections, and usage kept within the rights"
 depends: [core, drive]
@@ -88,3 +88,103 @@ messages:
 
 # The one table of this package's own SQL: a count of web views, never money.
 plain_tables: [dam_web_view]
+
+# The usage dashboard (S8-A-DAM): what was downloaded through links, where assets were used, and whose rights end soon.
+# Every figure is read with the viewer's own rights: a Media User counts their own usages and sees no link figures.
+studio:
+  - entity: NumberCard
+    name: "Digital assets: downloads through links"
+    record:
+      module: dam
+      format: int
+      spec: {entity: AssetShare, measures: [{fn: sum, field: downloads}]}
+      sharing: roles
+      roles: [{role: Brand Manager}, {role: Media Contributor}, {role: Media User}]
+  - entity: NumberCard
+    name: "Digital assets: live links"
+    record:
+      module: dam
+      format: int
+      spec: {entity: AssetShare, filters: [[revoked, "=", false]], measures: [{fn: count}], date_range: {field: expires_on, from: today, to: today+5y}}
+      sharing: roles
+      roles: [{role: Brand Manager}, {role: Media Contributor}, {role: Media User}]
+  - entity: NumberCard
+    name: "Digital assets: usages this month"
+    record:
+      module: dam
+      format: int
+      spec: {entity: AssetUsage, measures: [{fn: count}], date_range: {field: used_on, from: start_of_month, to: end_of_month}, compare: previous_period}
+      sharing: roles
+      roles: [{role: Brand Manager}, {role: Media Contributor}, {role: Media User}]
+  - entity: NumberCard
+    name: "Digital assets: assets on the web"
+    record:
+      module: dam
+      format: int
+      spec: {entity: AssetUsage, filters: [[web, "=", true]], measures: [{fn: count}]}
+      sharing: roles
+      roles: [{role: Brand Manager}, {role: Media Contributor}, {role: Media User}]
+  - entity: NumberCard
+    name: "Digital assets: rights ending in 30 days"
+    record:
+      module: dam
+      format: int
+      spec: {entity: MediaAsset, filters: [[status, "=", Approved]], measures: [{fn: count}], date_range: {field: usage_expires_on, from: today, to: today+30d}}
+      sharing: roles
+      roles: [{role: Brand Manager}, {role: Media Contributor}, {role: Media User}]
+  - entity: DashboardChart
+    name: "Digital assets: usages by channel"
+    record:
+      module: dam
+      chart_type: pie
+      source: query
+      spec: {entity: AssetUsage, group_by: [{field: channel}], measures: [{fn: count}], date_range: {field: used_on, from: start_of_month-11m, to: today}}
+      sharing: roles
+      roles: [{role: Brand Manager}, {role: Media Contributor}, {role: Media User}]
+  - entity: DashboardChart
+    name: "Digital assets: usages by month"
+    record:
+      module: dam
+      chart_type: bar
+      source: query
+      x_field: month(used_on)
+      spec: {entity: AssetUsage, group_by: [{field: used_on, bucket: month}], measures: [{fn: count}], date_range: {field: used_on, from: start_of_month-11m, to: today}}
+      sharing: roles
+      roles: [{role: Brand Manager}, {role: Media Contributor}, {role: Media User}]
+  - entity: DashboardChart
+    name: "Digital assets: downloads by recipient"
+    record:
+      module: dam
+      chart_type: bar
+      source: query
+      x_field: recipient
+      spec: {entity: AssetShare, filters: [[downloads, ">", 0]], group_by: [{field: recipient}], measures: [{fn: sum, field: downloads}], sort: [{by: "sum(downloads)", dir: desc}], limit: 10}
+      sharing: roles
+      roles: [{role: Brand Manager}, {role: Media Contributor}, {role: Media User}]
+  - entity: DashboardChart
+    name: "Digital assets: rights ending by month"
+    record:
+      module: dam
+      chart_type: bar
+      source: query
+      x_field: month(usage_expires_on)
+      spec: {entity: MediaAsset, filters: [[status, "=", Approved]], group_by: [{field: usage_expires_on, bucket: month}], measures: [{fn: count}], date_range: {field: usage_expires_on, from: today, to: today+11m}}
+      sharing: roles
+      roles: [{role: Brand Manager}, {role: Media Contributor}, {role: Media User}]
+  - entity: Dashboard
+    name: "Digital assets usage"
+    record:
+      module: dam
+      refresh_interval: 300
+      layout:
+        - {i: downloads, x: 0, y: 0, w: 2, h: 2, type: card, card: "Digital assets: downloads through links"}
+        - {i: links, x: 2, y: 0, w: 2, h: 2, type: card, card: "Digital assets: live links"}
+        - {i: usages, x: 4, y: 0, w: 2, h: 2, type: card, card: "Digital assets: usages this month"}
+        - {i: web, x: 6, y: 0, w: 2, h: 2, type: card, card: "Digital assets: assets on the web"}
+        - {i: ending, x: 8, y: 0, w: 4, h: 2, type: card, card: "Digital assets: rights ending in 30 days"}
+        - {i: by_channel, x: 0, y: 2, w: 4, h: 4, type: chart, chart: "Digital assets: usages by channel"}
+        - {i: by_month, x: 4, y: 2, w: 4, h: 4, type: chart, chart: "Digital assets: usages by month"}
+        - {i: by_recipient, x: 8, y: 2, w: 4, h: 4, type: chart, chart: "Digital assets: downloads by recipient"}
+        - {i: rights_by_month, x: 0, y: 6, w: 12, h: 4, type: chart, chart: "Digital assets: rights ending by month"}
+      sharing: roles
+      roles: [{role: Brand Manager}, {role: Media Contributor}, {role: Media User}]
