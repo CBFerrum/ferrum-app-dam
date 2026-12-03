@@ -1,5 +1,5 @@
 package: dam
-version: 0.1.11
+version: 0.1.12
 label: Digital Assets
 description: "Assets kept in Drive with their rights, approved by version, collections, and usage kept within the rights"
 depends: [core, drive]
@@ -147,7 +147,7 @@ studio:
       module: dam
       chart_type: bar
       source: query
-      x_field: used_on
+      x_field: month(used_on)
       spec: {entity: AssetUsage, group_by: [{field: used_on, bucket: month}], measures: [{fn: count}], date_range: {field: used_on, from: start_of_month-11m, to: today}}
       sharing: roles
       roles: [{role: Brand Manager}, {role: Media Contributor}, {role: Media User}]
@@ -167,7 +167,7 @@ studio:
       module: dam
       chart_type: bar
       source: query
-      x_field: usage_expires_on
+      x_field: month(usage_expires_on)
       spec: {entity: MediaAsset, filters: [[status, "=", Approved]], group_by: [{field: usage_expires_on, bucket: month}], measures: [{fn: count}], date_range: {field: usage_expires_on, from: today, to: today+11m}}
       sharing: roles
       roles: [{role: Brand Manager}, {role: Media Contributor}, {role: Media User}]
